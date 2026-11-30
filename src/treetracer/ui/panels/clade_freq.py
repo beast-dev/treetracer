@@ -187,7 +187,7 @@ def _add_clade_freq_panel():
                             parent_style={"minHeight": "450px"},
                         ),
                     ],
-                    span={"base": 12, "lg": 7},
+                    span={"base": 12, "lg": 6},
                 ),
                 dmc.GridCol(
                     dmc.Paper(
@@ -306,7 +306,7 @@ def _add_clade_freq_panel():
                         p="sm",
                         className="tt-tip-instability-card",
                     ),
-                    span={"base": 12, "lg": 5},
+                    span={"base": 12, "lg": 6},
                 ),
             ],
             gutter="md",

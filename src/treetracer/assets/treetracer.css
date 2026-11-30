@@ -246,36 +246,90 @@
   border-collapse: collapse;
 }
 
-.tt-tip-instability-table thead th {
+.tt-tip-instability-table thead {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
+  background: var(--mantine-color-body);
+}
+
+.tt-tip-instability-table thead th {
   background: var(--mantine-color-body);
   font-size: 11px;
-  padding: 5px 4px;
+  font-weight: 600;
+  padding: 4px 4px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.tt-tip-instability-table thead tr.tt-tip-thead-group th {
+  border-bottom: none;
+  padding-top: 2px;
+  padding-bottom: 1px;
+}
+
+.tt-tip-instability-table thead th.tt-tip-th-bottom {
+  vertical-align: bottom;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.tt-tip-instability-table thead th.tt-tip-th-ngroup {
+  text-align: center;
+  padding: 2px 12px 0 6px;
+  border-bottom: none;
+}
+
+.tt-tip-ngroup-rule {
+  display: block;
+  width: 100%;
+  text-align: center;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  color: var(--mantine-color-dimmed);
+  font-weight: 600;
+}
+
+.tt-tip-instability-table thead th.tt-tip-th-sub {
+  padding-top: 2px;
+  padding-bottom: 5px;
+  color: var(--mantine-color-dimmed);
+  font-weight: 600;
 }
 
 .tt-tip-instability-table td {
-  padding: 4px;
+  padding: 4px 4px;
   font-size: 12px;
   min-width: 0;
   vertical-align: middle;
 }
 
 .tt-tip-col-dsis {
-  width: 60px;
+  width: 54px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
 .tt-tip-col-num {
-  width: 48px;
+  width: 46px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
-.tt-tip-col-r2 {
+.tt-tip-instability-table td.tt-tip-col-num {
+  color: #495057;
+}
+
+.tt-tip-col-comb {
   width: 58px;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding-right: 12px !important;
+}
+
+.tt-tip-col-r2 {
+  width: 56px;
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -286,7 +340,7 @@
 }
 
 .tt-tip-col-action {
-  width: 32px;
+  width: 28px;
   text-align: center;
 }
 
@@ -297,13 +351,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: monospace;
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .tt-dsis-pill {
   display: inline-block;
-  min-width: 42px;
-  padding: 1px 6px;
+  min-width: 38px;
+  padding: 1px 5px;
   border-radius: 4px;
   text-align: center;
   font-weight: 600;
@@ -429,4 +483,8 @@
 
 [data-mantine-color-scheme="dark"] .tt-tanglegram-toolbar {
   background: rgba(255, 255, 255, 0.04);
+}
+
+[data-mantine-color-scheme="dark"] .tt-tip-instability-table td.tt-tip-col-num {
+  color: #adb5bd;
 }

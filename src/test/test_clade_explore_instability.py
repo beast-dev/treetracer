@@ -492,60 +492,68 @@ def test_tip_table_search_sort_pagination_unrooted_and_tsv(monkeypatch, tmp_path
     assert badge_style == {}
     assert "Showing 50 of 60 tips" in summary
     assert "2 with D_sis > 0.05" in summary
-    assert "N_comb > 1.05" in summary
+    assert "3 with N_comb > 1.5" in summary
     assert more_style == {}
-    # Column headers render N_G1, N_G2, D_sis, Group % with explanatory tooltips.
-    header_cells = table.children[0].children.children
-    assert header_cells[1].children.children[0] == "N"
-    assert header_cells[1].children.children[1].children == "G1"
-    assert header_cells[2].children.children[0] == "N"
-    assert header_cells[2].children.children[1].children == "G2"
-    dsis_th = header_cells[3].children
+    # Two-row grouped header: N spans G1 / G2 / Comb, alongside Taxon, D_sis, Group %.
+    # table.children = [Colgroup, TableThead, TableTbody]
+    thead_rows = table.children[1].children
+    group_cells = thead_rows[0].children
+    sub_cells = thead_rows[1].children
+    assert group_cells[0].children == "Taxon"
+    assert group_cells[1].children.children[0] == "N"
+    assert group_cells[1].children.children[1].children == "eff"
+    assert group_cells[1].colSpan == 3
+    dsis_th = group_cells[2].children
     assert dsis_th.title == "Net Sister Dissimilarity Coefficient (0–1)"
     assert dsis_th.children[0] == "D"
     assert dsis_th.children[1].children == "sis"
-    r2_th = header_cells[4].children
+    r2_th = group_cells[3].children
     assert r2_th.children == "Group %"
     assert "ANOVA R²" in r2_th.title
-    # tbody holds 50 rows; TAXON_000 (I1=0, I2=0.25, D_sis=0.90) -> N_G1=1.00, N_G2=1.33, D_sis=0.90, R^2=78%.
-    tbody_rows = table.children[1].children
+    assert [c.children.children for c in sub_cells] == ["G1", "G2", "Comb"]
+    # tbody holds 50 rows; TAXON_000 (I1=0, I2=0.25, Comb=0.5, D_sis=0.90) -> G1=1.00, G2=1.33, Comb=2.00, D_sis=0.90, R^2=78%.
+    tbody_rows = table.children[2].children
     assert len(tbody_rows) == 50
     assert tbody_rows[0].children[0].children.children == "TAXON_000"
     assert tbody_rows[0].children[1].children == "1.00"
     assert tbody_rows[0].children[2].children == "1.33"
-    assert tbody_rows[0].children[3].children.children == "0.90"
-    assert tbody_rows[0].children[4].children == "78%"
-    assert tbody_rows[0].children[4].className == "tt-tip-col-r2"
-    # TAXON_001 (I1=0, I2=0.25, D_sis=0.20) -> R^2=44% (unmuted).
-    assert tbody_rows[1].children[4].children == "44%"
-    assert tbody_rows[1].children[4].className == "tt-tip-col-r2"
-    # TAXON_002 (shared rogue: I1=I2=0.75, D_sis=0) -> R^2=0% (muted).
+    assert tbody_rows[0].children[3].children == "2.00"
+    assert tbody_rows[0].children[4].children.children == "0.90"
+    assert tbody_rows[0].children[5].children == "78%"
+    assert tbody_rows[0].children[5].className == "tt-tip-col-r2"
+    # TAXON_001 (I1=0, I2=0.25, Comb=0.5, D_sis=0.20) -> N_comb=2.00, R^2=44% (unmuted).
+    assert tbody_rows[1].children[3].children == "2.00"
+    assert tbody_rows[1].children[5].children == "44%"
+    assert tbody_rows[1].children[5].className == "tt-tip-col-r2"
+    # TAXON_002 (shared rogue: I1=I2=Comb=0.75, D_sis=0) -> N_comb=4.00, R^2=0% (muted).
     assert tbody_rows[2].children[0].children.children == "TAXON_002"
-    assert tbody_rows[2].children[4].children == "0%"
-    assert tbody_rows[2].children[4].className == "tt-tip-col-r2 tt-r2-muted"
-    # TAXON_003 (completely stable: I1=I2=D_sis=0) -> R^2="—" (muted).
+    assert tbody_rows[2].children[3].children == "4.00"
+    assert tbody_rows[2].children[5].children == "0%"
+    assert tbody_rows[2].children[5].className == "tt-tip-col-r2 tt-r2-muted"
+    # TAXON_003 (completely stable: I1=I2=D_sis=0) -> N_comb=1.00, R^2="—" (muted).
     assert tbody_rows[3].children[0].children.children == "TAXON_003"
-    assert tbody_rows[3].children[4].children == "—"
-    assert tbody_rows[3].children[4].className == "tt-tip-col-r2 tt-r2-muted"
+    assert tbody_rows[3].children[3].children == "1.00"
+    assert tbody_rows[3].children[5].children == "—"
+    assert tbody_rows[3].children[5].className == "tt-tip-col-r2 tt-r2-muted"
 
     # Pagination bump -> 100 hides Show more.
     assert bump_cb(1, 50) == 100
     table_all, _, _, summary_all, more_all, _ = render_cb("k-60", "", "d_sis", 100, None)
-    assert len(table_all.children[1].children) == 60
+    assert len(table_all.children[2].children) == 60
     assert "Showing 60 of 60 tips" in summary_all
     assert more_all == {"display": "none"}
 
     # Search finds taxon #59 beyond initial 50-row cap.
     table_q, _, _, _, _, _ = render_cb("k-60", "059", "d_sis", 50, None)
-    assert len(table_q.children[1].children) == 1
-    assert table_q.children[1].children[0].children[0].children.children == "TAXON_059"
+    assert len(table_q.children[2].children) == 1
+    assert table_q.children[2].children[0].children[0].children.children == "TAXON_059"
 
     # Sort by combined_instability puts TAXON_002 (Comb.=0.75) first; active tip filter highlights TAXON_000.
     table_comb, _, _, _, _, footer_sel = render_cb(
         "k-60", "", "combined_instability", 50, {"taxon": "TAXON_000", "result_key": "k-60"}
     )
-    assert table_comb.children[1].children[0].children[0].children.children == "TAXON_002"
-    selected_rows = [tr for tr in table_comb.children[1].children if tr.className == "tt-tip-row-selected"]
+    assert table_comb.children[2].children[0].children[0].children.children == "TAXON_002"
+    selected_rows = [tr for tr in table_comb.children[2].children if tr.className == "tt-tip-row-selected"]
     assert len(selected_rows) == 1
     assert "TAXON_000" in str(footer_sel)
     assert "(2.00 eff.)" in str(footer_sel)
@@ -567,6 +575,17 @@ def test_tip_table_search_sort_pagination_unrooted_and_tsv(monkeypatch, tmp_path
     # Cancelled dialog returns no_update.
     monkeypatch.setattr(clade_explore, "_save_file_dialog", lambda **_kwargs: None)
     assert export_cb(2, "k-60") is no_update
+
+    # Borderline threshold check at N_comb > 1.5: I=0.25 (N_comb=1.33) is stable, I=0.34 (N_comb~=1.515) is unstable.
+    mild = dict(_make_tip_rows(1, max_dsis=0.0)[0], taxon="MILD", combined_instability=0.25)
+    above = dict(_make_tip_rows(1, max_dsis=0.0)[0], taxon="ABOVE", combined_instability=0.34)
+    state.store_clade_frequency_result(
+        "k-border",
+        {"has_instability": True, "tip_rows": [mild, above], "label_1": "G1", "label_2": "G2"},
+    )
+    _, border_badge, _, border_summary, _, _ = render_cb("k-border", "", "d_sis", 50, None)
+    assert border_badge == "1 unstable"
+    assert "1 with N_comb > 1.5" in border_summary
 
     # Unrooted empty-state card.
     state.store_clade_frequency_result(

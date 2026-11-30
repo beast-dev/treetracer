@@ -1836,7 +1836,12 @@ def register_clade_explore_callbacks():
 
         tip_rows = cached.get("tip_rows") or []
         n_dsis = sum(1 for r in tip_rows if float(r["d_sis"]) > 0.05)
-        n_unstable = sum(1 for r in tip_rows if float(r["combined_instability"]) > 0.05)
+        n_unstable = sum(
+            1
+            for r in tip_rows
+            if (_resolve_neff(r.get("n_eff_comb"), r.get("combined_instability", 0.0)) or 1.0)
+            > 1.5
+        )
         if n_dsis:
             badge_text = f"{n_dsis} D_sis > 0.05"
         elif n_unstable:
@@ -1872,6 +1877,7 @@ def register_clade_explore_callbacks():
             dsis_val = float(row["d_sis"])
             neff_1 = _resolve_neff(row.get("n_eff_1"), row.get("instab_1", 0.0))
             neff_2 = _resolve_neff(row.get("n_eff_2"), row.get("instab_2", 0.0))
+            neff_comb = _resolve_neff(row.get("n_eff_comb"), row.get("combined_instability", 0.0))
             r2_val = _resolve_r2_sis(row)
             r2_cls = (
                 "tt-tip-col-r2 tt-r2-muted"
@@ -1891,6 +1897,10 @@ def register_clade_explore_callbacks():
                         dmc.TableTd(
                             _format_neff(neff_2),
                             className="tt-tip-col-num",
+                        ),
+                        dmc.TableTd(
+                            _format_neff(neff_comb),
+                            className="tt-tip-col-comb",
                         ),
                         dmc.TableTd(
                             html.Span(
@@ -1922,45 +1932,90 @@ def register_clade_explore_callbacks():
         if body_rows:
             table = dmc.Table(
                 [
+                    html.Colgroup(
+                        [
+                            html.Col(),
+                            html.Col(className="tt-tip-col-num"),
+                            html.Col(className="tt-tip-col-num"),
+                            html.Col(className="tt-tip-col-comb"),
+                            html.Col(className="tt-tip-col-dsis"),
+                            html.Col(className="tt-tip-col-r2"),
+                            html.Col(className="tt-tip-col-action"),
+                        ]
+                    ),
                     dmc.TableThead(
-                        dmc.TableTr(
-                            [
-                                dmc.TableTh("Taxon"),
-                                dmc.TableTh(
-                                    html.Span(
-                                        ["N", html.Sub("G1")],
-                                        title="Effective disjoint sisters in Group 1: 1 / (1 - I_1)",
+                        [
+                            html.Tr(
+                                [
+                                    html.Th(
+                                        "Taxon",
+                                        rowSpan=2,
+                                        className="tt-tip-th-bottom",
                                     ),
-                                    className="tt-tip-col-num",
-                                ),
-                                dmc.TableTh(
-                                    html.Span(
-                                        ["N", html.Sub("G2")],
-                                        title="Effective disjoint sisters in Group 2: 1 / (1 - I_2)",
-                                    ),
-                                    className="tt-tip-col-num",
-                                ),
-                                dmc.TableTh(
-                                    html.Span(
-                                        ["D", html.Sub("sis")],
-                                        title="Net Sister Dissimilarity Coefficient (0–1)",
-                                    ),
-                                    className="tt-tip-col-dsis",
-                                ),
-                                dmc.TableTh(
-                                    html.Span(
-                                        "Group %",
-                                        title=(
-                                            "Between-group share of instability (ANOVA R²): "
-                                            "% of wobble from G1 vs G2 differing rather than "
-                                            "within-group noise"
+                                    html.Th(
+                                        html.Span(
+                                            ["N", html.Sub("eff")],
+                                            className="tt-tip-ngroup-rule",
+                                            title="Effective number of disjoint sisters: 1 / (1 - I)",
                                         ),
+                                        colSpan=3,
+                                        className="tt-tip-th-ngroup",
                                     ),
-                                    className="tt-tip-col-r2",
-                                ),
-                                dmc.TableTh("", className="tt-tip-col-action"),
-                            ]
-                        )
+                                    html.Th(
+                                        html.Span(
+                                            ["D", html.Sub("sis")],
+                                            title="Net Sister Dissimilarity Coefficient (0–1)",
+                                        ),
+                                        rowSpan=2,
+                                        className="tt-tip-col-dsis tt-tip-th-bottom",
+                                    ),
+                                    html.Th(
+                                        html.Span(
+                                            "Group %",
+                                            title=(
+                                                "Between-group share of instability (ANOVA R²): "
+                                                "% of wobble from G1 vs G2 differing rather than "
+                                                "within-group noise"
+                                            ),
+                                        ),
+                                        rowSpan=2,
+                                        className="tt-tip-col-r2 tt-tip-th-bottom",
+                                    ),
+                                    html.Th(
+                                        "",
+                                        rowSpan=2,
+                                        className="tt-tip-col-action",
+                                    ),
+                                ],
+                                className="tt-tip-thead-group",
+                            ),
+                            html.Tr(
+                                [
+                                    html.Th(
+                                        html.Span(
+                                            "G1",
+                                            title="Effective disjoint sisters in Group 1: 1 / (1 - I_1)",
+                                        ),
+                                        className="tt-tip-col-num tt-tip-th-sub",
+                                    ),
+                                    html.Th(
+                                        html.Span(
+                                            "G2",
+                                            title="Effective disjoint sisters in Group 2: 1 / (1 - I_2)",
+                                        ),
+                                        className="tt-tip-col-num tt-tip-th-sub",
+                                    ),
+                                    html.Th(
+                                        html.Span(
+                                            "Comb",
+                                            title="Effective disjoint sisters across pooled G1 ∪ G2: 1 / (1 - I_comb)",
+                                        ),
+                                        className="tt-tip-col-comb tt-tip-th-sub",
+                                    ),
+                                ],
+                                className="tt-tip-thead-sub",
+                            ),
+                        ]
                     ),
                     dmc.TableTbody(body_rows),
                 ],
@@ -1969,7 +2024,7 @@ def register_clade_explore_callbacks():
             )
             summary = (
                 f"Showing {len(shown)} of {len(ordered)} tips · "
-                f"{n_dsis} with D_sis > 0.05 · {n_unstable} with N_comb > 1.05"
+                f"{n_dsis} with D_sis > 0.05 · {n_unstable} with N_comb > 1.5"
             )
         else:
             table = dmc.Text(

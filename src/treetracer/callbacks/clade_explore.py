@@ -922,12 +922,12 @@ def _format_instability_hover(
     ne_2 = _resolve_neff(n_eff_2, instab_2)
     if ne_1 is not None and ne_2 is not None:
         text = (
-            f"<br>Instab: {float(clade_instab):.2f} "
+            f"<br>Clade Instab: {float(clade_instab):.2f} "
             f"(N<sub>eff</sub>: {_format_neff(ne_comb)}; "
             f"G1 {_format_neff(ne_1)}, G2 {_format_neff(ne_2)})"
         )
     else:
-        text = f"<br>Instab: {float(clade_instab):.2f} (N<sub>eff</sub>: {_format_neff(ne_comb)})"
+        text = f"<br>Clade Instab: {float(clade_instab):.2f} (N<sub>eff</sub>: {_format_neff(ne_comb)})"
     if d_sis is not None:
         text += f"<br>D<sub>sis</sub>: {_format_dsis_sigfig(d_sis)}"
     return text
@@ -985,8 +985,8 @@ def _build_scatter_fig(df_plot, label1, label2):
         customdata=_scatter_customdata(df_plot),
         hovertemplate=(
             "<b>Clade (%{customdata[1]} tips)</b><br>"
-            "Group 1: %{x:.3f}<br>"
-            "Group 2: %{y:.3f}"
+            "Group 1 freq.: %{x:.3f}<br>"
+            "Group 2 freq.: %{y:.3f}"
             "%{customdata[3]}<br>"
             "In: %{customdata[2]}"
             "<extra></extra>"
@@ -1973,9 +1973,8 @@ def register_clade_explore_callbacks():
                                         html.Span(
                                             "Group %",
                                             title=(
-                                                "Between-group share of instability (ANOVA R²): "
-                                                "% of wobble from G1 vs G2 differing rather than "
-                                                "within-group noise"
+                                                "% of total instability explained by "
+                                                "differences between the two groups."
                                             ),
                                         ),
                                         rowSpan=2,
@@ -1994,21 +1993,21 @@ def register_clade_explore_callbacks():
                                     html.Th(
                                         html.Span(
                                             "G1",
-                                            title="Effective disjoint sisters in Group 1: 1 / (1 - I_1)",
+                                            title="Effective disjoint sisters in Group 1",
                                         ),
                                         className="tt-tip-col-num tt-tip-th-sub",
                                     ),
                                     html.Th(
                                         html.Span(
                                             "G2",
-                                            title="Effective disjoint sisters in Group 2: 1 / (1 - I_2)",
+                                            title="Effective disjoint sisters in Group 2",
                                         ),
                                         className="tt-tip-col-num tt-tip-th-sub",
                                     ),
                                     html.Th(
                                         html.Span(
                                             "Comb",
-                                            title="Effective disjoint sisters across pooled G1 ∪ G2: 1 / (1 - I_comb)",
+                                            title="Effective disjoint sisters across pooled G1 ∪ G2",
                                         ),
                                         className="tt-tip-col-comb tt-tip-th-sub",
                                     ),

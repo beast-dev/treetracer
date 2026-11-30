@@ -214,14 +214,14 @@ def test_finalizer_excludes_singletons_and_caches_instability(monkeypatch):
     assert cached["records"][0]["clade_instability"] == pytest.approx(0.5)
     assert cached["records"][0]["n_eff_comb"] == pytest.approx(2.0)
     assert cached["records"][0]["instability_hover"] == (
-        "<br>Instab: 0.50 (N<sub>eff</sub>: 2.00; G1 1.00, G2 1.00)<br>D<sub>sis</sub>: 1"
+        "<br>Clade Instab: 0.50 (N<sub>eff</sub>: 2.00; G1 1.00, G2 1.00)<br>D<sub>sis</sub>: 1"
     )
-    assert cached["records"][1]["instability_hover"] == "<br>Instab: 0.00 (N<sub>eff</sub>: 1.00)"
+    assert cached["records"][1]["instability_hover"] == "<br>Clade Instab: 0.00 (N<sub>eff</sub>: 1.00)"
     assert clade_explore._format_instability_hover(0.75, 0.0023456, 0.74, 0.76) == (
-        "<br>Instab: 0.75 (N<sub>eff</sub>: 4.00; G1 3.85, G2 4.17)<br>D<sub>sis</sub>: 0.002346"
+        "<br>Clade Instab: 0.75 (N<sub>eff</sub>: 4.00; G1 3.85, G2 4.17)<br>D<sub>sis</sub>: 0.002346"
     )
     assert clade_explore._format_instability_hover(0.75, 1e-16, 0.75, 0.75) == (
-        "<br>Instab: 0.75 (N<sub>eff</sub>: 4.00; G1 4.00, G2 4.00)<br>D<sub>sis</sub>: 0"
+        "<br>Clade Instab: 0.75 (N<sub>eff</sub>: 4.00; G1 4.00, G2 4.00)<br>D<sub>sis</sub>: 0"
     )
     assert clade_explore._format_neff(1.0) == "1.00"
     assert clade_explore._format_neff(12.34) == "12.3"
@@ -509,8 +509,9 @@ def test_tip_table_search_sort_pagination_unrooted_and_tsv(monkeypatch, tmp_path
     assert dsis_th.children[1].children == "sis"
     r2_th = group_cells[3].children
     assert r2_th.children == "Group %"
-    assert "ANOVA R²" in r2_th.title
+    assert r2_th.title == "% of total instability explained by differences between the two groups."
     assert [c.children.children for c in sub_cells] == ["G1", "G2", "Comb"]
+    assert all("1 / (1 -" not in c.children.title for c in sub_cells)
     # tbody holds 50 rows; TAXON_000 (I1=0, I2=0.25, Comb=0.5, D_sis=0.90) -> G1=1.00, G2=1.33, Comb=2.00, D_sis=0.90, R^2=78%.
     tbody_rows = table.children[2].children
     assert len(tbody_rows) == 50

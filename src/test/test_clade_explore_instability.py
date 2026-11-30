@@ -737,6 +737,55 @@ def test_click_selected_clade_toggles_off():
     assert _patch_ops(marker_cb(back_to_tip, [{"split_id": 1}]))[("data", 1, "x")] == []
 
 
+def test_select_tip_instability_row_click_toggle_and_layout_guard(monkeypatch):
+    """Pattern-matching tip click selects/toggles off and ignores layout re-renders with value=None."""
+    from types import SimpleNamespace
+    from dash import no_update
+
+    select_cb = _registered_callback("select_tip_instability_row")
+
+    # Layout re-render (e.g. Show more / sort / search): another row still has n_clicks=1,
+    # while the triggered newly mounted button has value=None -> must no-op.
+    monkeypatch.setattr(
+        clade_explore,
+        "ctx",
+        SimpleNamespace(
+            triggered=[{"prop_id": '{"taxon":"TAXON_050","type":"tip-instability-focus"}.n_clicks', "value": None}],
+            triggered_id={"type": "tip-instability-focus", "taxon": "TAXON_050"},
+        ),
+    )
+    assert select_cb([1, None], "k-sel", {"taxon": "TAXON_000", "result_key": "k-sel"}) == (
+        no_update,
+        no_update,
+    )
+
+    # Real click on TAXON_000 selects it in both click-store and filter-store.
+    monkeypatch.setattr(
+        clade_explore,
+        "ctx",
+        SimpleNamespace(
+            triggered=[{"prop_id": '{"taxon":"TAXON_000","type":"tip-instability-focus"}.n_clicks', "value": 1}],
+            triggered_id={"type": "tip-instability-focus", "taxon": "TAXON_000"},
+        ),
+    )
+    click_payload, filter_payload = select_cb([1, None], "k-sel", None)
+    assert click_payload["kind"] == "tip"
+    assert click_payload["taxon"] == "TAXON_000"
+    assert click_payload["result_key"] == "k-sel"
+    assert filter_payload == {"taxon": "TAXON_000", "result_key": "k-sel"}
+
+    # Re-clicking the same active taxon toggles both stores off.
+    assert select_cb([2, None], "k-sel", filter_payload) == (None, None)
+
+    # Stale tip_filter from an older result_key does not toggle off a fresh click.
+    stale_click, stale_filter = select_cb(
+        [1, None], "k-new", {"taxon": "TAXON_000", "result_key": "k-old"}
+    )
+    assert stale_click["taxon"] == "TAXON_000"
+    assert stale_click["result_key"] == "k-new"
+    assert stale_filter == {"taxon": "TAXON_000", "result_key": "k-new"}
+
+
 def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
     """Tip tanglegram highlights G1/G2 sisters; complement toggle connects sisters with landing tips under red."""
     from dash import no_update

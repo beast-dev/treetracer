@@ -2390,13 +2390,22 @@ def register_clade_explore_callbacks():
     def select_tip_instability_row(n_clicks_list, result_key, tip_filter):
         """Filter the scatter to a tip and focus it in the tanglegram (or toggle off)."""
         nonlocal _click_counter
-        if not n_clicks_list or not any(n_clicks_list) or not result_key:
+        if not n_clicks_list or not result_key:
+            return no_update, no_update
+        # Pattern-matching ALL inputs fire on table re-renders (search, sort,
+        # pagination) with value=None on newly mounted buttons; act only on a
+        # real click on the triggered button itself.
+        if not ctx.triggered or not ctx.triggered[0].get("value"):
             return no_update, no_update
         triggered = ctx.triggered_id
         if not isinstance(triggered, dict) or triggered.get("type") != "tip-instability-focus":
             return no_update, no_update
         taxon = str(triggered["taxon"])
-        if isinstance(tip_filter, dict) and tip_filter.get("taxon") == taxon:
+        if (
+            isinstance(tip_filter, dict)
+            and tip_filter.get("taxon") == taxon
+            and str(tip_filter.get("result_key") or "") == str(result_key)
+        ):
             return None, None
         _click_counter += 1
         return (

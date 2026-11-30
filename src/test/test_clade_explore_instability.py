@@ -875,12 +875,14 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert list(fig.data[clade_explore._TANGLEGRAM_SISTER_MRCA_RIGHT].text) == ["G2 sister MRCA — 1 tip"]
         assert "0.88" in str(title)
 
-        # Clade complement no-ops in tip mode.
-        assert comp_cb(True, tip_click, uid1, uid2) is no_update
+        # Clade complement no-ops in tip mode, and both toggles no-op on mismatched/unrendered pairs.
+        assert comp_cb(True, tip_click, uid1, uid2, [uid1, uid2]) is no_update
+        assert sister_cb(True, tip_click, uid1, uid2, None) is no_update
+        assert sister_cb(True, tip_click, uid1, uid2, [uid1, "other-uid"]) is no_update
 
         # Connect sister ON in tip mode: connects G1 sister (A, B) in blue and G2 sister (E) in green,
         # colors intact landing branches, and places origin + landing MRCA diamonds on both trees.
-        patch_on = sister_cb(True, tip_click, uid1, uid2)
+        patch_on = sister_cb(True, tip_click, uid1, uid2, [uid1, uid2])
         on_ops = _patch_ops(patch_on)
         assert len(on_ops[("data", clade_explore._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]) == 6
         assert len(on_ops[("data", clade_explore._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")]) == 3
@@ -902,7 +904,7 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         ]
 
         # Connect sister OFF in tip mode hides sister connectors and keeps origin-side sister branches/tips/MRCA.
-        patch_off = sister_cb(False, tip_click, uid1, uid2)
+        patch_off = sister_cb(False, tip_click, uid1, uid2, [uid1, uid2])
         off_ops = _patch_ops(patch_off)
         assert off_ops[("data", clade_explore._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")] == []
         assert off_ops[("data", clade_explore._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")] == []
@@ -914,6 +916,7 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
 
         # Clade mode ({A, B}, monophyletic in BOTH trees): Connect sister OFF clears sister traces & re-enables complement.
         clade_both = {"kind": "clade", "split_id": 0, "result_key": "k-tang", "_t": 2}
+        assert comp_cb(False, clade_both, uid1, uid2, [uid1, "other-uid"]) is no_update
         patch_clade, pair2, _, comp_disabled_clade = draw_cb(
             clade_both, uid1, uid2, 1, [uid1, uid2], False, False
         )
@@ -934,7 +937,7 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert len(clade_ops[("data", clade_explore._TANGLEGRAM_HIGHLIGHT_LEFT, "x")]) == 2
 
         # Connect sister ON for {A, B}: colors G1 sister (R, blue) & G2 sister (C, green) branches + MRCA diamonds + connectors.
-        patch_clade_sis = sister_cb(True, clade_both, uid1, uid2)
+        patch_clade_sis = sister_cb(True, clade_both, uid1, uid2, [uid1, uid2])
         cs_ops = _patch_ops(patch_clade_sis)
         assert cs_ops[("data", clade_explore._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "text")] == ["R", "R"]
         assert cs_ops[("data", clade_explore._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "text")] == ["C", "C"]
@@ -953,7 +956,7 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
 
         # Clade mode ({A, B, R}, monophyletic ONLY in G1, broken in G2): only blue G1 sister (C) branches/MRCA/connectors drawn.
         clade_g1_only = {"kind": "clade", "split_id": 1, "result_key": "k-tang", "_t": 3}
-        patch_g1_sis = sister_cb(True, clade_g1_only, uid1, uid2)
+        patch_g1_sis = sister_cb(True, clade_g1_only, uid1, uid2, [uid1, uid2])
         g1_ops = _patch_ops(patch_g1_sis)
         assert g1_ops[("data", clade_explore._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "text")] == ["C", "C"]
         assert len(g1_ops[("data", clade_explore._TANGLEGRAM_SISTER_BRANCH_LEFT, "x")]) > 0

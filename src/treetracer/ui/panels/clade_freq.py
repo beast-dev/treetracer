@@ -322,32 +322,59 @@ def _add_clade_freq_panel():
         # tanglegram-pair-store tracks which consensus tree pair is currently
         # rendered so the callback knows when a full rebuild is
         # required (different uids) vs a Patch-only update.
-        # Title lives in its own ``position: sticky`` div above the
-        # tanglegram graph so it stays visible when the user expands
-        # the tree (the figure can grow to many thousands of pixels
-        # tall; an in-figure annotation at paper-y=1.02 scrolls off
-        # the top of the viewport along with the plot's upper edge).
+        # Sticky header above the tanglegram: holds the selection title and
+        # horizontal overlay toggles so both stay visible when the user
+        # expands and scrolls down a tall tree. Sticks below the pinned tab
+        # strip (header offset + 42px) with zIndex 1 (under the tabs at 2,
+        # above the scrolling graph at 0).
         html.Div(
-            id="clade-freq-tanglegram-title",
-            style={
-                "position": "sticky",
-                # Stick BELOW the pinned tab strip (header offset + the
-                # tab strip's height) instead of at the viewport top, so
-                # the title doesn't ride up over the tabs while the tall
-                # tanglegram scrolls. zIndex stays under the tabs (2) so
-                # the tabs always win any overlap, but above the
-                # scrolling graph (0) so the title stays readable.
-                "top": "calc(var(--app-shell-header-offset, 60px) + 42px)",
-                "zIndex": 1,
-                # Follow the app theme (white in light, dark surface in
-                # dark) so the sticky title blends instead of showing a
-                # white box over the dark tanglegram.
-                "background": "var(--mantine-color-body)",
-                "padding": "6px 0",
-                "textAlign": "center",
-                "fontSize": "18px",
-                "minHeight": "30px",
-            },
+            [
+                html.Div(
+                    id="clade-freq-tanglegram-title",
+                    className="tt-tanglegram-title",
+                ),
+                dmc.Group(
+                    [
+                        dmc.Tooltip(
+                            label=(
+                                "Connect G1 (blue) and G2 (green) immediate sister "
+                                "clades across both trees (monophyletic sides only)"
+                            ),
+                            position="bottom",
+                            withArrow=True,
+                            children=dmc.Switch(
+                                id="tanglegram-sister-toggle",
+                                label="Connect sisters",
+                                checked=False,
+                                size="sm",
+                                color="blue",
+                            ),
+                        ),
+                        dmc.Divider(orientation="vertical", h=16),
+                        dmc.Tooltip(
+                            label=(
+                                "Highlight tips inside the MRCA that are not part "
+                                "of the selected clade"
+                            ),
+                            position="bottom",
+                            withArrow=True,
+                            children=dmc.Switch(
+                                id="tanglegram-complement-toggle",
+                                label="Clade complement",
+                                checked=False,
+                                size="sm",
+                                color="green",
+                            ),
+                        ),
+                    ],
+                    className="tt-tanglegram-toolbar",
+                    gap="lg",
+                    align="center",
+                    justify="center",
+                    wrap="wrap",
+                ),
+            ],
+            className="tt-tanglegram-sticky-header",
         ),
         dmc.Group([
             dcc.Loading(
@@ -383,126 +410,35 @@ def _add_clade_freq_panel():
                 style={"flex": "1"},
             ),
             dmc.Stack([
-                # ── Expand-tree slider: label centred BESIDE the vertical
-                # track (horizontal Group), not stacked above it. The
-                # control sits in a fixed-width cell and the label uses
-                # the SAME font size as the complement label below; since
-                # vertical text has a constant horizontal width (= line
-                # height, independent of string length), equal cells +
-                # equal font size keep the two labels in one column. ──
+                # ── Expand-tree slider: vertical orientation matches vertical
+                # tree growth (reverse=True puts max at the bottom so dragging
+                # down expands the tree). Overlay toggles live horizontally in
+                # the sticky header above so the rail stays uncluttered. ──
                 dmc.Group([
                     dmc.Box(
-                        # dcc.Slider has a native vertical orientation; dmc
-                        # currently does not, so we drop down to dcc here.
-                        # ``verticalHeight`` is in px and is independent of
-                        # the tanglegram's dynamic height — 240 keeps it
-                        # reachable for short trees and not overwhelming for
-                        # tall ones.
-                        # ``reverse=True`` puts the slider's max at the BOTTOM
-                        # so dragging the thumb downwards expands the tree —
-                        # parallels how the tanglegram itself grows downward
-                        # as its height increases.
                         dcc.Slider(
                             id="tanglegram-yscale-slider",
                             min=1, max=5, step=1, value=1,
                             vertical=True,
                             verticalHeight=240,
                             reverse=True,
-                            # Empty-LABEL marks (not an omitted/empty ``marks``,
-                            # which makes dcc auto-generate the numeric 1–5
-                            # labels). Two jobs: they hide the numbers, AND they
-                            # keep the slider element narrow so the rail centres
-                            # in its 40px cell — lining up with the centre-
-                            # rotated switch below. Omitting marks widens the
-                            # element with the number column and shoves the rail
-                            # left, breaking that alignment. Verified by headless
-                            # render.
                             marks={1: "", 3: "", 5: ""},
                             tooltip={"placement": "left", "always_visible": False},
                         ),
                         style={"width": 40, "display": "flex",
                                "justifyContent": "center"},
                     ),
-                    dmc.Text("Expand tree", size="md", fw=500,
-                             style={"writingMode": "vertical-rl",
-                                    "transform": "rotate(180deg)"}),
-                ], gap=4, align="center", wrap="nowrap"),
-                # ── Complement toggle: the Switch is rotated 90° so it
-                # runs vertically like the slider, with its label centred
-                # beside it. Same fixed-width control cell + same label
-                # font size as the slider above so the two vertical labels
-                # line up. The Box also reserves vertical space for the
-                # rotated switch (CSS transforms don't reflow layout, so
-                # without it the rotated track would clip/overlap). ──
-                dmc.Group([
-                    dmc.Box(
-                        dmc.Tooltip(
-                            label="Highlight tips inside the MRCA that are not part of the selected clade",
-                            position="left",
-                            withArrow=True,
-                            children=dmc.Switch(
-                                id="tanglegram-complement-toggle",
-                                label="",
-                                checked=False,
-                                size="sm",
-                                color="green",
-                                # The Switch's track sits ~10px right of the
-                                # element centre (the root reserves a label
-                                # slot), so once centred in its cell the pill
-                                # lands right of the slider's thumb. translateX
-                                # (applied after the rotate) nudges the pill
-                                # back onto the thumb's vertical axis. The 10px
-                                # is for size="sm"; measured via headless render
-                                # (thumb-centre == track-centre, Δ=0).
-                                style={"transform": "translateX(-10px) rotate(90deg)"},
-                            ),
-                        ),
-                        # Box reserves room for the rotated track; width
-                        # stays 40 to keep the label aligned with the
-                        # slider's label above.
-                        style={"width": 40, "height": 48, "display": "flex",
-                               "alignItems": "center", "justifyContent": "center"},
-                    ),
-                    dmc.Text("Clade complement", size="md", fw=500,
-                             style={"writingMode": "vertical-rl",
-                                    "transform": "rotate(180deg)"}),
-                ], gap=4, align="center", wrap="nowrap"),
-                dmc.Group([
-                    dmc.Box(
-                        dmc.Tooltip(
-                            label=(
-                                "Connect G1 (blue) and G2 (green) immediate sister "
-                                "clades across both trees (monophyletic sides only)"
-                            ),
-                            position="left",
-                            withArrow=True,
-                            children=dmc.Switch(
-                                id="tanglegram-sister-toggle",
-                                label="",
-                                checked=False,
-                                size="sm",
-                                color="blue",
-                                style={"transform": "translateX(-10px) rotate(90deg)"},
-                            ),
-                        ),
-                        style={"width": 40, "height": 48, "display": "flex",
-                               "alignItems": "center", "justifyContent": "center"},
-                    ),
-                    dmc.Text("Connect sister", size="md", fw=500,
+                    dmc.Text("Expand tree", size="sm", fw=500,
                              style={"writingMode": "vertical-rl",
                                     "transform": "rotate(180deg)"}),
                 ], gap=4, align="center", wrap="nowrap"),
             ], gap=6, align="center", pt=8,
-               # Pin the Expand-tree slider + Clade-complement toggle so
-               # they stay reachable while a tall tanglegram scrolls past.
-               # Sticky just below the pinned tab strip; the parent
-               # Group's ``align="flex-start"`` keeps this Stack at its
-               # natural height (not stretched to the graph's height),
-               # which position:sticky needs to have room to move.
+               # Sticky below the tanglegram header bar; parent Group's
+               # align="flex-start" keeps this Stack at its natural height.
                style={
                    "position": "sticky",
-                   "top": "calc(var(--app-shell-header-offset, 60px) + 42px)",
-                   "zIndex": 2,
+                   "top": "calc(var(--app-shell-header-offset, 60px) + 122px)",
+                   "zIndex": 1,
                    "alignSelf": "flex-start",
                }),
         ], gap="md", align="flex-start", wrap="nowrap"),

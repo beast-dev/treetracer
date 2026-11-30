@@ -393,3 +393,40 @@
   background: rgba(255, 107, 107, 0.16);
   color: #ffa8a8;
 }
+
+/* Sticky tanglegram header + centered horizontal overlay-toggle pill bar. */
+.tt-tanglegram-sticky-header {
+  position: sticky;
+  top: calc(var(--app-shell-header-offset, 60px) + 42px);
+  z-index: 1;
+  background: var(--mantine-color-body);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  padding: 6px 0 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.tt-tanglegram-title {
+  text-align: center;
+  font-size: 18px;
+  min-height: 26px;
+}
+
+.tt-tanglegram-toolbar {
+  padding: 5px 16px;
+  border-radius: 999px;
+  background: #f8f9fa;
+  border: 1px solid var(--mantine-color-default-border);
+}
+
+.tt-tanglegram-toolbar .mantine-Switch-root[data-disabled] .mantine-Switch-label,
+.tt-tanglegram-toolbar .mantine-Switch-input:disabled ~ .mantine-Switch-labelWrapper .mantine-Switch-label {
+  color: var(--mantine-color-dimmed);
+  opacity: 0.55;
+}
+
+[data-mantine-color-scheme="dark"] .tt-tanglegram-toolbar {
+  background: rgba(255, 255, 255, 0.04);
+}

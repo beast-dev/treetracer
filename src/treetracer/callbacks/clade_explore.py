@@ -2736,21 +2736,27 @@ def register_clade_explore_callbacks():
         State("clade-freq-click-store", "data"),
         State("clade-freq-consensus-tree-select-1", "value"),
         State("clade-freq-consensus-tree-select-2", "value"),
+        State("clade-freq-tanglegram-pair-store", "data"),
         prevent_initial_call=True,
     )
-    def toggle_complement_highlights(checked, click_data, uid1, uid2):
+    def toggle_complement_highlights(checked, click_data, uid1, uid2, current_pair):
         """Show or hide the complementary-tip green overlay when the
         toggle is flipped, without requiring a new scatter click.
 
-        Patches only the two green overlay traces (9/10); the grey tip
-        base (3/4) is left untouched because the green markers simply
-        draw on top of it. Hiding empties the green x/y/text; showing
-        resolves the last clicked split from its managed result and rebuilds
-        them. Their styling was baked in at first render, so
-        the patch never re-sends marker/line/mode.
+        Patches only the two green overlay traces; the grey tip base is left
+        untouched because the green markers simply draw on top of it. Hiding
+        empties the green x/y/text; showing resolves the last clicked split
+        from its managed result and rebuilds them. Their styling was baked in
+        at first render, so the patch never re-sends marker/line/mode.
         """
-        # Need a rendered clade tanglegram — Clade complement is disabled in tip mode.
-        if not click_data or click_data.get("kind") == "tip" or not uid1 or not uid2:
+        # Need a rendered clade tanglegram for this exact pair — disabled in tip mode.
+        if (
+            not click_data
+            or click_data.get("kind") == "tip"
+            or not uid1
+            or not uid2
+            or current_pair != [uid1, uid2]
+        ):
             return no_update
         layout = _get_tanglegram_layout(uid1, uid2)
         if layout is None:
@@ -2794,17 +2800,21 @@ def register_clade_explore_callbacks():
         State("clade-freq-click-store", "data"),
         State("clade-freq-consensus-tree-select-1", "value"),
         State("clade-freq-consensus-tree-select-2", "value"),
+        State("clade-freq-tanglegram-pair-store", "data"),
         prevent_initial_call=True,
     )
-    def toggle_sister_connectors(checked, click_data, uid1, uid2):
+    def toggle_sister_connectors(checked, click_data, uid1, uid2, current_pair):
         """Show or hide cross-tree G1/G2 sister connectors and landing tips."""
-        if not click_data or not uid1 or not uid2:
+        if not click_data or not uid1 or not uid2 or current_pair != [uid1, uid2]:
             return no_update
         layout = _get_tanglegram_layout(uid1, uid2)
         if layout is None:
             return no_update
 
         if click_data.get("kind") == "tip":
+            cached = state.get_clade_frequency_result(click_data.get("result_key"))
+            if cached is None or tuple(cached.get("pair", ())) != (uid1, uid2):
+                return no_update
             taxon = str(click_data.get("taxon") or "")
             if not taxon:
                 return no_update

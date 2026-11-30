@@ -414,7 +414,7 @@ def test_clade_terminal_keeps_rows_server_side_and_keys_click_resolution(
     assert resolved == {
         "source_distmat": "RF_001",
         "column_j": 2,
-        "tip_names": ("A", "C"),
+        "tip_names": frozenset(("A", "C")),
     }
     assert clade_explore._resolved_clade(
         {"result_key": ref.job_id, "split_id": 0},

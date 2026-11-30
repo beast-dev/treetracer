@@ -1334,7 +1334,7 @@ def _finalize_clade_comparison_job(
 
         split_key = tuple(int(index) for index in row["split_key"])
         try:
-            tip_names = tuple(str(leaf_names[index]) for index in split_key)
+            tip_names = frozenset(str(leaf_names[index]) for index in split_key)
         except IndexError as exc:
             raise ValueError(
                 "clade-frequency split references an unknown leaf index"

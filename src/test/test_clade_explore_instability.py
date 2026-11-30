@@ -211,6 +211,7 @@ def test_finalizer_excludes_singletons_and_caches_instability(monkeypatch):
     assert cached["label_2"] == "G2"
     # Singleton column 0 was excluded globally; only clade_size >= 2 remain.
     assert [r["clade_size"] for r in cached["records"]] == [2, 3]
+    assert isinstance(cached["resolution"][0]["tip_names"], frozenset)
     assert cached["records"][0]["clade_instability"] == pytest.approx(0.5)
     assert cached["records"][0]["n_eff_comb"] == pytest.approx(2.0)
     assert cached["records"][0]["instability_hover"] == (

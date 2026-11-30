@@ -994,7 +994,7 @@ def _resolve_output_tip_labels(
     token_by_taxon: dict[str, str] = {}
     seen_tokens: set[str] = set()
     for raw_token, raw_taxon in canonical_translate.items():
-        token = str(raw_token)
+        token = _normalise_snapshot_taxon_name(raw_token)
         taxon = _normalise_snapshot_taxon_name(raw_taxon)
         if not token:
             raise ValueError("canonical Translate map contains an empty token")
@@ -1021,6 +1021,8 @@ def _resolve_output_tip_labels(
     entries = tuple(
         (token_by_taxon[taxon], taxon) for taxon in catalog.leaf_names
     )
+    if all(token == taxon for token, taxon in entries):
+        entries = ()
     labels = {
         1 << index: _format_nexus_token(token_by_taxon[taxon])
         for index, taxon in enumerate(catalog.leaf_names)

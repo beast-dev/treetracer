@@ -225,8 +225,11 @@ def _pairwise_jaccard(
             :, :n_taxa
         ].astype(np.float32)
         inter = (unpacked @ unpacked.T).astype(np.float64)
-    union = s[:, None] + s[None, :] - inter
-    return np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
+    union = s[:, None] + s[None, :]
+    union -= inter
+    np.divide(inter, union, out=inter, where=union > 0.0)
+    inter[union <= 0.0] = 0.0
+    return inter
 
 
 def _format_pct(prob: float) -> str:

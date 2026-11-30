@@ -22,7 +22,11 @@ import pandas as pd
 from .. import state
 from ..background_jobs import JobBusyError, JobRef, JobState, job_manager
 from ..clade_freq.layout import parse_nexus, build_tree_traces, _collect_nodes
-from ..clade_freq.sister_instability import format_tip_instability_tsv
+from ..clade_freq.sister_instability import (
+    format_tip_instability_tsv,
+    resolve_n_eff,
+    resolve_r2_sis,
+)
 from ..icons import icon
 from ..logger import add_log, notif_id
 from ..theme import get_template, DARK_TEMPLATE
@@ -110,23 +114,22 @@ def _find_mrca(root, spans, ymin, ymax):
     return node
 
 
-def _subtree_branch_segments(mrca, x_offset, x_scale, x_flip):
-    """L-shaped branch segments (in plot coords) for the subtree rooted
-    at ``mrca`` — the same rectangular layout ``build_tree_traces``
-    draws, restricted to the subtree so it can be recoloured as an
-    overlay on top of the dimmed skeleton."""
-    def tx(x):
-        scaled = x * x_scale
-        return (x_offset - scaled) if x_flip else (x_offset + scaled)
+def _plot_x(x, x_offset, x_scale, x_flip):
+    scaled = x * x_scale
+    return (x_offset - scaled) if x_flip else (x_offset + scaled)
 
+
+def _subtree_branch_segments(mrca, x_offset, x_scale, x_flip):
+    """L-shaped branch segments (in plot coords) for the subtree rooted at ``mrca``."""
     xs, ys = [], []
     for node in _collect_nodes(mrca):
+        nx = _plot_x(node.x, x_offset, x_scale, x_flip)
         for child in node.children:
-            xs += [tx(node.x), tx(child.x), None]
+            xs += [nx, _plot_x(child.x, x_offset, x_scale, x_flip), None]
             ys += [child.y, child.y, None]
         if node.children:
             child_ys = [c.y for c in node.children]
-            xs += [tx(node.x), tx(node.x), None]
+            xs += [nx, nx, None]
             ys += [min(child_ys), max(child_ys), None]
     return xs, ys
 
@@ -135,8 +138,6 @@ def _compute_node_sisters(root):
     """Map node id (and tip name) -> ``(parent, siblings)`` for O(1) sister lookup."""
     sisters = {}
     for node in _collect_nodes(root):
-        if not node.children:
-            continue
         for child in node.children:
             entry = (node, [sib for sib in node.children if sib is not child])
             sisters[id(child)] = entry
@@ -146,16 +147,12 @@ def _compute_node_sisters(root):
 
 
 def _sister_branch_segments(parent, siblings, x_offset, x_scale, x_flip):
-    """Rectangular branch segments for a tip's immediate sister subtree(s)."""
-    def tx(x):
-        scaled = x * x_scale
-        return (x_offset - scaled) if x_flip else (x_offset + scaled)
-
+    """Rectangular branch segments for a node's immediate sister subtree(s)."""
     xs, ys = [], []
-    px = tx(parent.x)
+    px = _plot_x(parent.x, x_offset, x_scale, x_flip)
     for sib in siblings:
         # Stem edge back to parent ensures single-tip (cherry) sisters draw visibly.
-        xs += [px, tx(sib.x), None]
+        xs += [px, _plot_x(sib.x, x_offset, x_scale, x_flip), None]
         ys += [sib.y, sib.y, None]
         if sib.children:
             sub_x, sub_y = _subtree_branch_segments(sib, x_offset, x_scale, x_flip)
@@ -224,16 +221,12 @@ def _get_tanglegram_layout(uid1, uid2):
         highlight=set(),
     )
 
-    def tip_plot_x(tip, x_offset, x_scale, x_flip):
-        scaled = tip.x * x_scale
-        return (x_offset - scaled) if x_flip else (x_offset + scaled)
-
     tips1 = {
-        n.name: (tip_plot_x(n, 0.0, scale1, False), n.y)
+        n.name: (_plot_x(n.x, 0.0, scale1, False), n.y)
         for n in nodes1 if n.is_tip
     }
     tips2 = {
-        n.name: (tip_plot_x(n, right_start + 1.0, scale2, True), n.y)
+        n.name: (_plot_x(n.x, right_start + 1.0, scale2, True), n.y)
         for n in nodes2 if n.is_tip
     }
     max_y = max(
@@ -303,6 +296,31 @@ _TANGLEGRAM_SISTER_MRCA_LEFT      = 15
 _TANGLEGRAM_SISTER_MRCA_RIGHT     = 16
 _TANGLEGRAM_COMPLEMENT_TIPS       = 17
 _TANGLEGRAM_COMPLEMENT_CONN       = 18
+_TANGLEGRAM_BRANCH_INDICES = frozenset((
+    _TANGLEGRAM_MRCA_SUBTREE,
+    _TANGLEGRAM_SISTER_BRANCH_LEFT,
+    _TANGLEGRAM_SISTER_BRANCH_RIGHT,
+))
+_TANGLEGRAM_SISTER_INDICES = (
+    _TANGLEGRAM_SISTER_BRANCH_LEFT,
+    _TANGLEGRAM_SISTER_BRANCH_RIGHT,
+    _TANGLEGRAM_TIP_SISTER_CONN_LEFT,
+    _TANGLEGRAM_TIP_SISTER_CONN_RIGHT,
+    _TANGLEGRAM_TIP_SISTER_TIPS_LEFT,
+    _TANGLEGRAM_TIP_SISTER_TIPS_RIGHT,
+    _TANGLEGRAM_SISTER_MRCA_LEFT,
+    _TANGLEGRAM_SISTER_MRCA_RIGHT,
+)
+_TANGLEGRAM_DYNAMIC_INDICES = (
+    _TANGLEGRAM_MRCA_SUBTREE,
+    *_TANGLEGRAM_SISTER_INDICES,
+    _TANGLEGRAM_HIGHLIGHT_LEFT,
+    _TANGLEGRAM_HIGHLIGHT_RIGHT,
+    _TANGLEGRAM_CONNECTORS,
+    _TANGLEGRAM_MRCA_MARKER,
+    _TANGLEGRAM_COMPLEMENT_TIPS,
+    _TANGLEGRAM_COMPLEMENT_CONN,
+)
 
 # Colours for the MRCA and tip-sister emphasis overlays.
 _SKELETON_DIM            = "#c8c8c8"   # branches outside the highlighted subtree
@@ -396,7 +414,18 @@ def _connector_overlay_trace(
     )
 
 
-def _mrca_diamond_trace(xs, ys, texts, color):
+def _patch_traces(traces_by_idx: dict[int, dict | None]) -> Patch:
+    """Build a Dash Patch updating x/y (and text for non-branch traces) by trace index."""
+    patch = Patch()
+    for idx, trace in traces_by_idx.items():
+        patch["data"][idx]["x"] = trace["x"] if trace else []
+        patch["data"][idx]["y"] = trace["y"] if trace else []
+        if idx not in _TANGLEGRAM_BRANCH_INDICES:
+            patch["data"][idx]["text"] = trace["text"] if trace else []
+    return patch
+
+
+def _mrca_diamond_trace(xs, ys, texts, color, *, size=9):
     return dict(
         type="scatter",
         x=xs,
@@ -404,7 +433,7 @@ def _mrca_diamond_trace(xs, ys, texts, color):
         mode="markers",
         marker=dict(
             symbol="diamond",
-            size=9,
+            size=size,
             color=color,
             line=dict(color="white", width=1.5),
         ),
@@ -429,18 +458,20 @@ def _sister_side_geometry(
     if not sib_entry or not sister_names or not (connect or show_origin):
         return bx, by, mx, my, mtext
 
+    def add_mrca(node, spans, xoff, xscale, xflip):
+        lo, hi = spans[id(node)]
+        n = int(round(hi - lo)) + 1
+        mx.append(_plot_x(node.x, xoff, xscale, xflip))
+        my.append(node.y)
+        mtext.append(f"{label} MRCA — {n} tip{'s' if n != 1 else ''}")
+        return n
+
     o_spans, o_xoff, o_xscale, o_xflip = origin_tree
     parent, siblings = sib_entry
     sx, sy = _sister_branch_segments(parent, siblings, o_xoff, o_xscale, o_xflip)
     bx += sx
     by += sy
-    o_mrca = siblings[0] if len(siblings) == 1 else parent
-    lo, hi = o_spans[id(o_mrca)]
-    o_n = int(round(hi - lo)) + 1
-    scaled = o_mrca.x * o_xscale
-    mx.append((o_xoff - scaled) if o_xflip else (o_xoff + scaled))
-    my.append(o_mrca.y)
-    mtext.append(f"{label} MRCA — {o_n} tip{'s' if o_n != 1 else ''}")
+    add_mrca(siblings[0] if len(siblings) == 1 else parent, o_spans, o_xoff, o_xscale, o_xflip)
 
     if not connect:
         return bx, by, mx, my, mtext
@@ -449,22 +480,16 @@ def _sister_side_geometry(
     ys = [l_tips[n][1] for n in sister_names if n in l_tips]
     if ys:
         l_mrca = _find_mrca(l_root, l_spans, min(ys), max(ys))
-        lo, hi = l_spans[id(l_mrca)]
-        l_n = int(round(hi - lo)) + 1
-        scaled = l_mrca.x * l_xscale
-        mx.append((l_xoff - scaled) if l_xflip else (l_xoff + scaled))
-        my.append(l_mrca.y)
-        mtext.append(f"{label} MRCA — {l_n} tip{'s' if l_n != 1 else ''}")
+        l_n = add_mrca(l_mrca, l_spans, l_xoff, l_xscale, l_xflip)
         # Only colour landing branches when intact/monophyletic on the opposite tree
         # so a shattered sister does not paint half the opposite skeleton.
         if l_n == len(sister_names):
-            l_parent_entry = l_sisters.get(id(l_mrca))
-            if l_parent_entry:
-                lsx, lsy = _sister_branch_segments(
-                    l_parent_entry[0], [l_mrca], l_xoff, l_xscale, l_xflip
-                )
-            else:
-                lsx, lsy = _subtree_branch_segments(l_mrca, l_xoff, l_xscale, l_xflip)
+            l_parent = l_sisters.get(id(l_mrca))
+            lsx, lsy = (
+                _sister_branch_segments(l_parent[0], [l_mrca], l_xoff, l_xscale, l_xflip)
+                if l_parent
+                else _subtree_branch_segments(l_mrca, l_xoff, l_xscale, l_xflip)
+            )
             bx += lsx
             by += lsy
     return bx, by, mx, my, mtext
@@ -477,116 +502,61 @@ def _sister_overlay_bundle(
     *,
     connect: bool,
     show_origin_when_disconnected: bool,
-):
-    """Build all 8 sister traces: left/right branches, connectors, tips, and MRCA markers."""
+) -> dict[int, dict]:
+    """Build all 8 sister traces keyed by tanglegram trace index."""
     tips1, tips2 = layout["tips1"], layout["tips2"]
     right_xoff = layout["right_start"] + 1.0
-    left_names = (
-        [n.name for sib in s1[1] for n in _collect_nodes(sib) if n.is_tip]
-        if s1
-        else []
-    )
-    right_names = (
-        [n.name for sib in s2[1] for n in _collect_nodes(sib) if n.is_tip]
-        if s2
-        else []
-    )
-
-    lbx, lby, lmx, lmy, lmt = _sister_side_geometry(
-        s1,
-        left_names,
-        origin_tree=(layout["yspan1"], 0.0, layout["scale1"], False),
-        landing_tree=(
-            layout["root2"],
-            layout["yspan2"],
-            tips2,
-            layout["sisters2"],
-            right_xoff,
-            layout["scale2"],
-            True,
+    sides = (
+        (
+            s1, "G1 sister", _MRCA_ACCENT, _TIP_SISTER_CONN_LEFT, _MRCA_MARKER,
+            tips1, tips2,
+            (layout["yspan1"], 0.0, layout["scale1"], False),
+            (layout["root2"], layout["yspan2"], tips2, layout["sisters2"], right_xoff, layout["scale2"], True),
+            _TANGLEGRAM_SISTER_BRANCH_LEFT, _TANGLEGRAM_TIP_SISTER_CONN_LEFT,
+            _TANGLEGRAM_TIP_SISTER_TIPS_LEFT, _TANGLEGRAM_SISTER_MRCA_LEFT,
         ),
-        connect=connect,
-        show_origin=show_origin_when_disconnected,
-        label="G1 sister",
-    )
-    rbx, rby, rmx, rmy, rmt = _sister_side_geometry(
-        s2,
-        right_names,
-        origin_tree=(layout["yspan2"], right_xoff, layout["scale2"], True),
-        landing_tree=(
-            layout["root1"],
-            layout["yspan1"],
-            tips1,
-            layout["sisters1"],
-            0.0,
-            layout["scale1"],
-            False,
+        (
+            s2, "G2 sister", _TIP_SISTER_ACCENT, _TIP_SISTER_CONN_RIGHT, _TIP_SISTER_MARKER_RIGHT,
+            tips2, tips1,
+            (layout["yspan2"], right_xoff, layout["scale2"], True),
+            (layout["root1"], layout["yspan1"], tips1, layout["sisters1"], 0.0, layout["scale1"], False),
+            _TANGLEGRAM_SISTER_BRANCH_RIGHT, _TANGLEGRAM_TIP_SISTER_CONN_RIGHT,
+            _TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, _TANGLEGRAM_SISTER_MRCA_RIGHT,
         ),
-        connect=connect,
-        show_origin=show_origin_when_disconnected,
-        label="G2 sister",
     )
-
-    show_left = left_names if (connect or show_origin_when_disconnected) else []
-    show_right = right_names if (connect or show_origin_when_disconnected) else []
-    branch_left = _branch_overlay_trace(lbx, lby, _MRCA_ACCENT)
-    branch_right = _branch_overlay_trace(rbx, rby, _TIP_SISTER_ACCENT)
-    conn_left = _connector_overlay_trace(
-        tips1,
-        tips2,
-        left_names if connect else [],
-        color=_TIP_SISTER_CONN_LEFT,
-        width=1.0,
-        extra="G1 sister",
-    )
-    conn_right = _connector_overlay_trace(
-        tips1,
-        tips2,
-        right_names if connect else [],
-        color=_TIP_SISTER_CONN_RIGHT,
-        width=1.0,
-        extra="G2 sister",
-    )
-    tips_left = _highlight_overlay_trace(
-        tips1,
-        show_left,
-        color=_MRCA_ACCENT,
-        size=7,
-        extra="G1 sister",
-        also_tips=tips2 if connect else None,
-    )
-    tips_right = _highlight_overlay_trace(
-        tips2,
-        show_right,
-        color=_TIP_SISTER_ACCENT,
-        size=7,
-        extra="G2 sister",
-        also_tips=tips1 if connect else None,
-    )
-    mrca_left = _mrca_diamond_trace(lmx, lmy, lmt, _MRCA_MARKER)
-    mrca_right = _mrca_diamond_trace(rmx, rmy, rmt, _TIP_SISTER_MARKER_RIGHT)
-    return (
-        branch_left,
-        branch_right,
-        conn_left,
-        conn_right,
-        tips_left,
-        tips_right,
-        mrca_left,
-        mrca_right,
-    )
+    out: dict[int, dict] = {}
+    for (
+        sib_entry, label, accent, conn_color, marker_color,
+        o_tips, l_tips, origin_tree, landing_tree,
+        branch_idx, conn_idx, tips_idx, mrca_idx,
+    ) in sides:
+        names = [n.name for sib in sib_entry[1] for n in _collect_nodes(sib) if n.is_tip] if sib_entry else []
+        bx, by, mx, my, mtext = _sister_side_geometry(
+            sib_entry, names, origin_tree=origin_tree, landing_tree=landing_tree,
+            connect=connect, show_origin=show_origin_when_disconnected, label=label,
+        )
+        out[branch_idx] = _branch_overlay_trace(bx, by, accent)
+        out[conn_idx] = _connector_overlay_trace(
+            tips1, tips2, names if connect else [], color=conn_color, width=1.0, extra=label,
+        )
+        out[tips_idx] = _highlight_overlay_trace(
+            o_tips, names if (connect or show_origin_when_disconnected) else [],
+            color=accent, size=7, extra=label, also_tips=l_tips if connect else None,
+        )
+        out[mrca_idx] = _mrca_diamond_trace(mx, my, mtext, marker_color)
+    return out
 
 
-def _tip_sister_overlay_traces(taxon, layout, *, connect: bool):
+def _tip_sister_overlay_traces(taxon, layout, *, connect: bool) -> dict[int, dict]:
     """Build all 8 sister overlay traces for a selected tip."""
-    s1 = layout["sisters1"].get(taxon) if taxon else None
-    s2 = layout["sisters2"].get(taxon) if taxon else None
     return _sister_overlay_bundle(
-        s1, s2, layout, connect=connect, show_origin_when_disconnected=True
+        layout["sisters1"].get(taxon) if taxon else None,
+        layout["sisters2"].get(taxon) if taxon else None,
+        layout, connect=connect, show_origin_when_disconnected=True,
     )
 
 
-def _clade_sister_overlay_traces(highlight, layout, *, connect: bool):
+def _clade_sister_overlay_traces(highlight, layout, *, connect: bool) -> dict[int, dict]:
     """Build all 8 sister overlay traces for a selected clade on monophyletic sides only."""
     if not connect:
         return _sister_overlay_bundle(
@@ -608,86 +578,42 @@ def _clade_sister_overlay_traces(highlight, layout, *, connect: bool):
         entries[0], entries[1], layout, connect=True, show_origin_when_disconnected=False
     )
 
-def _complement_tips_trace(complement, tips1, tips2):
-    """Build the green-marker overlay trace for complementary tips on both trees.
 
-    Looks up each complement tip in both ``tips1`` and ``tips2``
-    independently so markers appear on both sides of the tanglegram,
-    even in the concordant tree where the complement set is empty but
-    the tips still exist as nodes. Returns a fully styled trace with
-    empty coordinates when ``complement`` is empty, so callers can use
-    it as the toggle-off placeholder too.
-    """
-    xs, ys, names = [], [], []
-    for name in complement:
-        for tree_tips in (tips1, tips2):
-            coord = tree_tips.get(name)
-            if coord is None:
-                continue
-            xs.append(coord[0])
-            ys.append(coord[1])
-            names.append(name)
-    return dict(
-        type="scatter",
-        x=xs, y=ys,
-        mode="markers",
-        marker=dict(color="#2f9e44", size=8),
-        text=names,
-        hovertemplate="%{text}<extra></extra>",
-        showlegend=False,
-    )
+def _complement_overlay_traces(complement1, complement2, tips1, tips2) -> dict[int, dict]:
+    """Build the green marker + connector traces for complementary tips on both trees."""
+    all_comp = complement1 | complement2
+    return {
+        _TANGLEGRAM_COMPLEMENT_TIPS: _highlight_overlay_trace(
+            tips1, all_comp, color="#2f9e44", size=8, also_tips=tips2
+        ),
+        _TANGLEGRAM_COMPLEMENT_CONN: _connector_overlay_trace(
+            tips1, tips2, all_comp, color="rgba(47,158,68,0.7)", width=1.5
+        ),
+    }
 
 
-def _complement_connector_trace(tips1, tips2, complement1, complement2):
-    """Build the green connector lines between complementary tips.
+def _complement_tips_for_clade(highlight, layout) -> dict[str, set]:
+    """Compute per-tree MRCA complement tip sets without building branch geometry."""
+    complement = {"tips1": set(), "tips2": set()}
+    for key, root, spans, tips in (
+        ("tips1", layout["root1"], layout["yspan1"], layout["tips1"]),
+        ("tips2", layout["root2"], layout["yspan2"], layout["tips2"]),
+    ):
+        ys = [tips[name][1] for name in highlight if name in tips]
+        if ys:
+            mrca = _find_mrca(root, spans, min(ys), max(ys))
+            complement[key] = {n.name for n in _collect_nodes(mrca) if n.is_tip} - highlight
+    return complement
 
-    Draws a line for every tip name that appears in either complement
-    set and exists on both sides of the tanglegram.
-    """
-    all_complement = complement1 | complement2
-    xs, ys, names = [], [], []
-    for name in all_complement:
-        c1 = tips1.get(name)
-        c2 = tips2.get(name)
-        if c1 is None or c2 is None:
-            continue
-        xs += [c1[0], c2[0], None]
-        ys += [c1[1], c2[1], None]
-        names.append(name)
-    return dict(
-        type="scatter",
-        x=xs, y=ys,
-        mode="lines",
-        line=dict(color="rgba(47,158,68,0.7)", width=1.5),
-        text=[n for n in names for _ in range(3)],
-        hovertemplate="%{text}<extra></extra>",
-        showlegend=False,
-    )
 
 def _build_mrca_traces(highlight, layout):
-    """Build the two MRCA-emphasis overlay traces from the cached
-    layout and the highlighted tip set.
-
-    Returns ``(subtree_trace, marker_trace, complement_per_tree)``
-    where ``complement_per_tree`` is a dict with keys ``"tips1"`` and
-    ``"tips2"``, each a set of tip names that are descendants of the
-    MRCA in that tree but are NOT in ``highlight``. These are the
-    "intruder" tips that make the clade non-monophyletic in the
-    discordant tree — empty set when the tree contains the clade
-    monophyletically.
-    """
-    sub_x, sub_y = [], []
-    marker_x, marker_y, marker_text = [], [], []
+    """Build MRCA-emphasis subtree/marker overlay traces and per-tree complement sets."""
+    sub_x, sub_y, marker_x, marker_y, marker_text = [], [], [], [], []
     complement_per_tree = {"tips1": set(), "tips2": set()}
 
-    for key, (root, spans, tips, x_offset, x_scale, x_flip) in zip(
-        ("tips1", "tips2"),
-        (
-            (layout["root1"], layout["yspan1"], layout["tips1"],
-             0.0, layout["scale1"], False),
-            (layout["root2"], layout["yspan2"], layout["tips2"],
-             layout["right_start"] + 1.0, layout["scale2"], True),
-        ),
+    for key, root, spans, tips, x_offset, x_scale, x_flip in (
+        ("tips1", layout["root1"], layout["yspan1"], layout["tips1"], 0.0, layout["scale1"], False),
+        ("tips2", layout["root2"], layout["yspan2"], layout["tips2"], layout["right_start"] + 1.0, layout["scale2"], True),
     ):
         ys = [tips[name][1] for name in highlight if name in tips]
         if not ys:
@@ -697,35 +623,16 @@ def _build_mrca_traces(highlight, layout):
         sub_x += seg_x
         sub_y += seg_y
         lo, hi = spans[id(mrca)]
-        n_tips = int(round(hi - lo)) + 1
-        scaled = mrca.x * x_scale
-        marker_x.append((x_offset - scaled) if x_flip else (x_offset + scaled))
+        marker_x.append(_plot_x(mrca.x, x_offset, x_scale, x_flip))
         marker_y.append(mrca.y)
-        marker_text.append(f"MRCA — {n_tips} tips")
+        marker_text.append(f"MRCA — {int(round(hi - lo)) + 1} tips")
+        complement_per_tree[key] = {n.name for n in _collect_nodes(mrca) if n.is_tip} - highlight
 
-        # Collect complement: all tips under this MRCA minus highlight
-        mrca_tips = {n.name for n in _collect_nodes(mrca) if n.is_tip}
-        complement_per_tree[key] = mrca_tips - highlight
-
-    subtree_trace = dict(
-        type="scatter",
-        x=sub_x, y=sub_y,
-        mode="lines",
-        line=dict(color=_MRCA_ACCENT, width=2),
-        hoverinfo="skip",
-        showlegend=False,
+    return (
+        _branch_overlay_trace(sub_x, sub_y, _MRCA_ACCENT),
+        _mrca_diamond_trace(marker_x, marker_y, marker_text, _MRCA_MARKER, size=10),
+        complement_per_tree,
     )
-    marker_trace = dict(
-        type="scatter",
-        x=marker_x, y=marker_y,
-        mode="markers",
-        marker=dict(symbol="diamond", size=10, color=_MRCA_MARKER,
-                    line=dict(color="white", width=1.5)),
-        text=marker_text,
-        hovertemplate="%{text}<extra></extra>",
-        showlegend=False,
-    )
-    return subtree_trace, marker_trace, complement_per_tree
 
 
 def _tanglegram_title_children(label1, label2, highlight,
@@ -865,45 +772,15 @@ def _format_dsis_sigfig(value: float) -> str:
     return "0" if abs(v) < 1e-12 else f"{v:.4g}"
 
 
-def _resolve_neff(n_eff, instab) -> float | None:
-    """Return effective disjoint sisters N_eff = 1/(1 - I), preferring direct value."""
-    if n_eff is not None:
-        return max(1.0, float(n_eff))
-    if instab is None:
-        return None
-    return max(1.0, 1.0 / max(1.0 - float(instab), 1e-12))
-
-
 def _format_neff(value: float) -> str:
     """Format effective disjoint sisters compactly for table cells and hover text."""
     v = max(1.0, float(value))
-    if v >= 100.0:
-        return f"{v:.0f}"
-    if v >= 10.0:
-        return f"{v:.1f}"
-    return f"{v:.2f}"
-
-
-def _resolve_r2_sis(row: dict[str, Any]) -> float | None:
-    """Return between-group share of instability R^2 in [0, 1], or None if total instability is 0."""
-    i1 = float(row.get("instab_1") or 0.0)
-    i2 = float(row.get("instab_2") or 0.0)
-    d = float(row.get("d_sis") or 0.0)
-    if max(i1, i2, d) <= 1e-12:
-        return None
-    direct = row.get("r2_sis")
-    if direct is not None:
-        return min(1.0, max(0.0, float(direct)))
-    between = 0.5 * d
-    denom = 0.5 * i1 + 0.5 * i2 + between
-    return 0.0 if denom <= 1e-12 else min(1.0, max(0.0, between / denom))
+    return f"{v:.0f}" if v >= 100.0 else (f"{v:.1f}" if v >= 10.0 else f"{v:.2f}")
 
 
 def _format_r2_pct(r2: float | None) -> str:
     """Format ANOVA R^2 share as an integer percentage, or em-dash when no instability exists."""
-    if r2 is None:
-        return "—"
-    return f"{round(100.0 * float(r2))}%"
+    return "—" if r2 is None else f"{round(100.0 * float(r2))}%"
 
 
 def _format_instability_hover(
@@ -918,20 +795,12 @@ def _format_instability_hover(
 ) -> str:
     if clade_instab is None:
         return ""
-    ne_comb = _resolve_neff(n_eff_comb, clade_instab)
-    ne_1 = _resolve_neff(n_eff_1, instab_1)
-    ne_2 = _resolve_neff(n_eff_2, instab_2)
-    if ne_1 is not None and ne_2 is not None:
-        text = (
-            f"<br>Clade Instab: {float(clade_instab):.2f} "
-            f"(N<sub>eff</sub>: {_format_neff(ne_comb)}; "
-            f"G1 {_format_neff(ne_1)}, G2 {_format_neff(ne_2)})"
-        )
-    else:
-        text = f"<br>Clade Instab: {float(clade_instab):.2f} (N<sub>eff</sub>: {_format_neff(ne_comb)})"
-    if d_sis is not None:
-        text += f"<br>D<sub>sis</sub>: {_format_dsis_sigfig(d_sis)}"
-    return text
+    ne_comb = resolve_n_eff(n_eff_comb, clade_instab)
+    ne_1 = resolve_n_eff(n_eff_1, instab_1)
+    ne_2 = resolve_n_eff(n_eff_2, instab_2)
+    groups = f"; G1 {_format_neff(ne_1)}, G2 {_format_neff(ne_2)}" if (ne_1 is not None and ne_2 is not None) else ""
+    text = f"<br>Clade Instab: {float(clade_instab):.2f} (N<sub>eff</sub>: {_format_neff(ne_comb)}{groups})"
+    return text + (f"<br>D<sub>sis</sub>: {_format_dsis_sigfig(d_sis)}" if d_sis is not None else "")
 
 
 def _scatter_customdata(df_plot: pd.DataFrame) -> list[list[Any]]:
@@ -1039,37 +908,24 @@ def _parse_slider_range(
     cast: type[int] | type[float],
 ) -> tuple[int | float, int | float | None]:
     """Normalize a RangeSlider ``[lo, hi]`` pair (or scalar fallback) to ``(lo, hi)``."""
-    if isinstance(value, (list, tuple)) and len(value) == 2:
-        try:
-            lo = cast(value[0]) if value[0] is not None else default_min
-            hi = cast(value[1]) if value[1] is not None else default_max
-        except (TypeError, ValueError):
-            return default_min, default_max
-        if hi is not None and lo > hi:
-            return hi, lo
-        return lo, hi
-    if value is not None:
-        try:
-            return cast(value), default_max
-        except (TypeError, ValueError):
-            return default_min, default_max
-    return default_min, default_max
+    raw_lo, raw_hi = (value[0], value[1]) if isinstance(value, (list, tuple)) and len(value) == 2 else (value, None)
+    try:
+        lo = cast(raw_lo) if raw_lo is not None else default_min
+        hi = cast(raw_hi) if raw_hi is not None else default_max
+    except (TypeError, ValueError):
+        return default_min, default_max
+    return (hi, lo) if (hi is not None and lo > hi) else (lo, hi)
 
 
 def _clade_size_slider_marks(max_size: int) -> list[dict[str, Any]]:
     """Build evenly spaced, non-overlapping integer marks for ``[2, max_size]``."""
     hi = max(3, int(max_size))
     if hi <= 6:
-        ticks = [2, hi]
+        ticks = (2, hi)
     elif hi <= 15:
-        ticks = [2, round((2 + hi) / 2), hi]
+        ticks = (2, round((2 + hi) / 2), hi)
     else:
-        ticks = [
-            2,
-            round(2 + (hi - 2) / 3),
-            round(2 + 2 * (hi - 2) / 3),
-            hi,
-        ]
+        ticks = (2, round(2 + (hi - 2) / 3), round(2 + 2 * (hi - 2) / 3), hi)
     return [{"value": v, "label": str(v)} for v in ticks]
 
 
@@ -1161,20 +1017,14 @@ def _build_scatter_patch(
     patch["data"][0]["x"] = df_plot["freq_1"].tolist()
     patch["data"][0]["y"] = df_plot["freq_2"].tolist()
     patch["data"][0]["customdata"] = _scatter_customdata(df_plot)
-    if mode == "clade_instability":
-        patch["data"][0]["marker"]["color"] = (
-            df_plot["clade_instability"].astype(float).tolist()
-        )
-        patch["data"][0]["marker"]["colorbar"]["title"]["text"] = "Instability"
-        patch["data"][0]["marker"]["cauto"] = False
-        patch["data"][0]["marker"]["cmin"] = 0.0
-        patch["data"][0]["marker"]["cmax"] = 1.0
-    else:
-        patch["data"][0]["marker"]["color"] = df_plot["clade_size"].tolist()
-        patch["data"][0]["marker"]["colorbar"]["title"]["text"] = "Clade size"
-        patch["data"][0]["marker"]["cauto"] = True
-        patch["data"][0]["marker"]["cmin"] = None
-        patch["data"][0]["marker"]["cmax"] = None
+    is_instab = mode == "clade_instability"
+    patch["data"][0]["marker"]["color"] = (
+        df_plot["clade_instability"].astype(float).tolist() if is_instab else df_plot["clade_size"].tolist()
+    )
+    patch["data"][0]["marker"]["colorbar"]["title"]["text"] = "Instability" if is_instab else "Clade size"
+    patch["data"][0]["marker"]["cauto"] = not is_instab
+    patch["data"][0]["marker"]["cmin"] = 0.0 if is_instab else None
+    patch["data"][0]["marker"]["cmax"] = 1.0 if is_instab else None
     ring_x: list[float] = []
     ring_y: list[float] = []
     if (
@@ -1182,7 +1032,7 @@ def _build_scatter_patch(
         and click_data.get("kind", "clade") == "clade"
         and click_data.get("split_id") is not None
         and not df_plot.empty
-        and int(click_data["split_id"]) in set(df_plot["split_id"].astype(int))
+        and bool((df_plot["split_id"] == int(click_data["split_id"])).any())
     ):
         x, y = click_data.get("x"), click_data.get("y")
         if x is not None and y is not None:
@@ -1193,36 +1043,62 @@ def _build_scatter_patch(
 
 
 def _dsis_pill_class(value: float) -> str:
-    if value >= 0.40:
-        return "tt-dsis-pill tt-dsis-red"
-    if value >= 0.10:
-        return "tt-dsis-pill tt-dsis-amber"
-    return "tt-dsis-pill tt-dsis-neutral"
+    tier = "red" if value >= 0.40 else ("amber" if value >= 0.10 else "neutral")
+    return f"tt-dsis-pill tt-dsis-{tier}"
+
+
+_TIP_SORT_KEYS = {
+    "taxon": lambda r: str(r["taxon"]).lower(),
+    "combined_instability": lambda r: (-float(r["combined_instability"]), -float(r["d_sis"]), str(r["taxon"])),
+    "instab_1": lambda r: (-float(r["instab_1"]), -float(r["d_sis"]), str(r["taxon"])),
+    "instab_2": lambda r: (-float(r["instab_2"]), -float(r["d_sis"]), str(r["taxon"])),
+    "d_sis": lambda r: (-float(r["d_sis"]), -float(r["combined_instability"]), str(r["taxon"])),
+}
 
 
 def _sort_tip_rows(tip_rows: list[dict[str, Any]], sort_by: str | None) -> list[dict[str, Any]]:
-    key = sort_by or "d_sis"
-    if key == "taxon":
-        return sorted(tip_rows, key=lambda r: str(r["taxon"]).lower())
-    if key == "combined_instability":
-        return sorted(
-            tip_rows,
-            key=lambda r: (-float(r["combined_instability"]), -float(r["d_sis"]), str(r["taxon"])),
+    return sorted(tip_rows, key=_TIP_SORT_KEYS.get(sort_by or "d_sis", _TIP_SORT_KEYS["d_sis"]))
+
+
+_TIP_TABLE_COLGROUP = html.Colgroup([
+    html.Col(),
+    *(html.Col(className=cls) for cls in (
+        "tt-tip-col-num", "tt-tip-col-num", "tt-tip-col-comb",
+        "tt-tip-col-dsis", "tt-tip-col-r2", "tt-tip-col-action",
+    )),
+])
+
+_TIP_TABLE_THEAD = dmc.TableThead([
+    html.Tr([
+        html.Th("Taxon", rowSpan=2, className="tt-tip-th-bottom"),
+        html.Th(
+            html.Span(["N", html.Sub("eff")], className="tt-tip-ngroup-rule", title="Effective number of disjoint sisters: 1 / (1 - I)"),
+            colSpan=3, className="tt-tip-th-ngroup",
+        ),
+        html.Th(html.Span(["D", html.Sub("sis")], title="Net Sister Dissimilarity Coefficient (0–1)"), rowSpan=2, className="tt-tip-col-dsis tt-tip-th-bottom"),
+        html.Th(html.Span("Group %", title="% of total instability explained by differences between the two groups."), rowSpan=2, className="tt-tip-col-r2 tt-tip-th-bottom"),
+        html.Th("", rowSpan=2, className="tt-tip-col-action"),
+    ], className="tt-tip-thead-group"),
+    html.Tr([
+        html.Th(html.Span(lbl, title=tip), className=f"{cls} tt-tip-th-sub")
+        for lbl, tip, cls in (
+            ("G1", "Effective disjoint sisters in Group 1", "tt-tip-col-num"),
+            ("G2", "Effective disjoint sisters in Group 2", "tt-tip-col-num"),
+            ("Comb", "Effective disjoint sisters across pooled G1 ∪ G2", "tt-tip-col-comb"),
         )
-    if key == "instab_1":
-        return sorted(
-            tip_rows,
-            key=lambda r: (-float(r["instab_1"]), -float(r["d_sis"]), str(r["taxon"])),
-        )
-    if key == "instab_2":
-        return sorted(
-            tip_rows,
-            key=lambda r: (-float(r["instab_2"]), -float(r["d_sis"]), str(r["taxon"])),
-        )
-    return sorted(
-        tip_rows,
-        key=lambda r: (-float(r["d_sis"]), -float(r["combined_instability"]), str(r["taxon"])),
-    )
+    ]),
+])
+
+_TIP_UNAVAILABLE_STATE = html.Div([
+    icon("tabler:info-circle", size=24, style={"opacity": 0.6}),
+    dmc.Text("Tip Instability Unavailable", fw=600, size="sm"),
+    dmc.Text(
+        "Immediate sister-clade Jaccard instability requires strictly binary rooted trees "
+        "with persisted RootedFactsSnapshot splits. Unrooted bipartition scatter and "
+        "tanglegram views remain active.",
+        size="xs", c="dimmed",
+    ),
+], className="tt-tip-instability-empty")
 
 
 def _tip_detail_footer(selected_row: dict[str, Any] | None):
@@ -1231,7 +1107,7 @@ def _tip_detail_footer(selected_row: dict[str, Any] | None):
     p1_pct = round(float(selected_row.get("p_cherry_1", 0.0)) * 100)
     p2_pct = round(float(selected_row.get("p_cherry_2", 0.0)) * 100)
     n_sis = int(selected_row.get("n_sisters_comb", 0))
-    n_eff_comb = _resolve_neff(
+    n_eff_comb = resolve_n_eff(
         selected_row.get("n_eff_comb"), selected_row.get("combined_instability", 0.0)
     )
     return html.Div(
@@ -1341,14 +1217,6 @@ def _finalize_clade_comparison_job(
             ) from exc
 
         clade_instab = row.get("clade_instability")
-        instab_1 = row.get("instab_1")
-        instab_2 = row.get("instab_2")
-        d_sis = row.get("d_sis")
-        r2_sis = row.get("r2_sis")
-        n_eff_comb = _resolve_neff(row.get("n_eff_comb"), clade_instab)
-        n_eff_1 = _resolve_neff(row.get("n_eff_1"), instab_1)
-        n_eff_2 = _resolve_neff(row.get("n_eff_2"), instab_2)
-
         split_id = len(records)
         records.append(
             {
@@ -1362,25 +1230,14 @@ def _finalize_clade_comparison_job(
                 "clade_instability": (
                     float(clade_instab) if clade_instab is not None else None
                 ),
-                "instab_1": float(instab_1) if instab_1 is not None else None,
-                "instab_2": float(instab_2) if instab_2 is not None else None,
-                "d_sis": (
-                    float(d_sis) if d_sis is not None else None
-                ),
-                "r2_sis": (
-                    float(r2_sis) if r2_sis is not None else None
-                ),
-                "n_eff_comb": n_eff_comb,
-                "n_eff_1": n_eff_1,
-                "n_eff_2": n_eff_2,
                 "instability_hover": _format_instability_hover(
                     clade_instab,
-                    d_sis,
-                    instab_1=instab_1,
-                    instab_2=instab_2,
-                    n_eff_comb=n_eff_comb,
-                    n_eff_1=n_eff_1,
-                    n_eff_2=n_eff_2,
+                    row.get("d_sis"),
+                    instab_1=row.get("instab_1"),
+                    instab_2=row.get("instab_2"),
+                    n_eff_comb=row.get("n_eff_comb"),
+                    n_eff_1=row.get("n_eff_1"),
+                    n_eff_2=row.get("n_eff_2"),
                 ),
             }
         )
@@ -1819,46 +1676,22 @@ def register_clade_explore_callbacks():
             )
 
         if not cached.get("has_instability"):
-            empty = html.Div(
-                [
-                    icon("tabler:info-circle", size=24, style={"opacity": 0.6}),
-                    dmc.Text("Tip Instability Unavailable", fw=600, size="sm"),
-                    dmc.Text(
-                        "Immediate sister-clade Jaccard instability requires strictly "
-                        "binary rooted trees with persisted RootedFactsSnapshot splits. "
-                        "Unrooted bipartition scatter and tanglegram views remain active.",
-                        size="xs",
-                        c="dimmed",
-                    ),
-                ],
-                className="tt-tip-instability-empty",
-            )
-            return empty, "", {"display": "none"}, "", {"display": "none"}, ""
+            return _TIP_UNAVAILABLE_STATE, "", {"display": "none"}, "", {"display": "none"}, ""
 
         tip_rows = cached.get("tip_rows") or []
         n_dsis = sum(1 for r in tip_rows if float(r["d_sis"]) > 0.05)
         n_unstable = sum(
-            1
-            for r in tip_rows
-            if (_resolve_neff(r.get("n_eff_comb"), r.get("combined_instability", 0.0)) or 1.0)
-            > 1.5
+            1 for r in tip_rows
+            if (resolve_n_eff(r.get("n_eff_comb"), r.get("combined_instability", 0.0)) or 1.0) > 1.5
         )
-        if n_dsis:
-            badge_text = f"{n_dsis} D_sis > 0.05"
-        elif n_unstable:
-            badge_text = f"{n_unstable} unstable"
-        else:
-            badge_text = "stable"
+        badge_text = (
+            f"{n_dsis} D_sis > 0.05" if n_dsis else (f"{n_unstable} unstable" if n_unstable else "stable")
+        )
 
         query = (search_text or "").strip().lower()
-        filtered = (
-            [r for r in tip_rows if query in str(r["taxon"]).lower()]
-            if query
-            else tip_rows
-        )
+        filtered = [r for r in tip_rows if query in str(r["taxon"]).lower()] if query else tip_rows
         ordered = _sort_tip_rows(filtered, sort_by)
-        cap = max(50, int(limit or 50))
-        shown = ordered[:cap]
+        shown = ordered[: max(50, int(limit or 50))]
 
         selected_taxon = (
             tip_filter.get("taxon")
@@ -1867,8 +1700,7 @@ def register_clade_explore_callbacks():
         )
         selected_row = (
             next((r for r in tip_rows if r["taxon"] == selected_taxon), None)
-            if selected_taxon
-            else None
+            if selected_taxon else None
         )
 
         body_rows = []
@@ -1876,44 +1708,23 @@ def register_clade_explore_callbacks():
             taxon = str(row["taxon"])
             is_selected = taxon == selected_taxon
             dsis_val = float(row["d_sis"])
-            neff_1 = _resolve_neff(row.get("n_eff_1"), row.get("instab_1", 0.0))
-            neff_2 = _resolve_neff(row.get("n_eff_2"), row.get("instab_2", 0.0))
-            neff_comb = _resolve_neff(row.get("n_eff_comb"), row.get("combined_instability", 0.0))
-            r2_val = _resolve_r2_sis(row)
-            r2_cls = (
-                "tt-tip-col-r2 tt-r2-muted"
-                if (r2_val is None or dsis_val <= 0.05)
-                else "tt-tip-col-r2"
-            )
+            neff_1 = resolve_n_eff(row.get("n_eff_1"), row.get("instab_1", 0.0))
+            neff_2 = resolve_n_eff(row.get("n_eff_2"), row.get("instab_2", 0.0))
+            neff_comb = resolve_n_eff(row.get("n_eff_comb"), row.get("combined_instability", 0.0))
+            r2_val = resolve_r2_sis(row)
+            r2_cls = "tt-tip-col-r2 tt-r2-muted" if (r2_val is None or dsis_val <= 0.05) else "tt-tip-col-r2"
             body_rows.append(
                 dmc.TableTr(
                     [
+                        dmc.TableTd(html.Span(taxon, className="tt-tip-taxon-text", title=taxon)),
+                        dmc.TableTd(_format_neff(neff_1), className="tt-tip-col-num"),
+                        dmc.TableTd(_format_neff(neff_2), className="tt-tip-col-num"),
+                        dmc.TableTd(_format_neff(neff_comb), className="tt-tip-col-comb"),
                         dmc.TableTd(
-                            html.Span(taxon, className="tt-tip-taxon-text", title=taxon)
-                        ),
-                        dmc.TableTd(
-                            _format_neff(neff_1),
-                            className="tt-tip-col-num",
-                        ),
-                        dmc.TableTd(
-                            _format_neff(neff_2),
-                            className="tt-tip-col-num",
-                        ),
-                        dmc.TableTd(
-                            _format_neff(neff_comb),
-                            className="tt-tip-col-comb",
-                        ),
-                        dmc.TableTd(
-                            html.Span(
-                                f"{dsis_val:.2f}",
-                                className=_dsis_pill_class(dsis_val),
-                            ),
+                            html.Span(f"{dsis_val:.2f}", className=_dsis_pill_class(dsis_val)),
                             className="tt-tip-col-dsis",
                         ),
-                        dmc.TableTd(
-                            _format_r2_pct(r2_val),
-                            className=r2_cls,
-                        ),
+                        dmc.TableTd(_format_r2_pct(r2_val), className=r2_cls),
                         dmc.TableTd(
                             dmc.ActionIcon(
                                 "⊙",
@@ -1932,93 +1743,7 @@ def register_clade_explore_callbacks():
 
         if body_rows:
             table = dmc.Table(
-                [
-                    html.Colgroup(
-                        [
-                            html.Col(),
-                            html.Col(className="tt-tip-col-num"),
-                            html.Col(className="tt-tip-col-num"),
-                            html.Col(className="tt-tip-col-comb"),
-                            html.Col(className="tt-tip-col-dsis"),
-                            html.Col(className="tt-tip-col-r2"),
-                            html.Col(className="tt-tip-col-action"),
-                        ]
-                    ),
-                    dmc.TableThead(
-                        [
-                            html.Tr(
-                                [
-                                    html.Th(
-                                        "Taxon",
-                                        rowSpan=2,
-                                        className="tt-tip-th-bottom",
-                                    ),
-                                    html.Th(
-                                        html.Span(
-                                            ["N", html.Sub("eff")],
-                                            className="tt-tip-ngroup-rule",
-                                            title="Effective number of disjoint sisters: 1 / (1 - I)",
-                                        ),
-                                        colSpan=3,
-                                        className="tt-tip-th-ngroup",
-                                    ),
-                                    html.Th(
-                                        html.Span(
-                                            ["D", html.Sub("sis")],
-                                            title="Net Sister Dissimilarity Coefficient (0–1)",
-                                        ),
-                                        rowSpan=2,
-                                        className="tt-tip-col-dsis tt-tip-th-bottom",
-                                    ),
-                                    html.Th(
-                                        html.Span(
-                                            "Group %",
-                                            title=(
-                                                "% of total instability explained by "
-                                                "differences between the two groups."
-                                            ),
-                                        ),
-                                        rowSpan=2,
-                                        className="tt-tip-col-r2 tt-tip-th-bottom",
-                                    ),
-                                    html.Th(
-                                        "",
-                                        rowSpan=2,
-                                        className="tt-tip-col-action",
-                                    ),
-                                ],
-                                className="tt-tip-thead-group",
-                            ),
-                            html.Tr(
-                                [
-                                    html.Th(
-                                        html.Span(
-                                            "G1",
-                                            title="Effective disjoint sisters in Group 1",
-                                        ),
-                                        className="tt-tip-col-num tt-tip-th-sub",
-                                    ),
-                                    html.Th(
-                                        html.Span(
-                                            "G2",
-                                            title="Effective disjoint sisters in Group 2",
-                                        ),
-                                        className="tt-tip-col-num tt-tip-th-sub",
-                                    ),
-                                    html.Th(
-                                        html.Span(
-                                            "Comb",
-                                            title="Effective disjoint sisters across pooled G1 ∪ G2",
-                                        ),
-                                        className="tt-tip-col-comb tt-tip-th-sub",
-                                    ),
-                                ],
-                                className="tt-tip-thead-sub",
-                            ),
-                        ]
-                    ),
-                    dmc.TableTbody(body_rows),
-                ],
+                [_TIP_TABLE_COLGROUP, _TIP_TABLE_THEAD, dmc.TableTbody(body_rows)],
                 className="tt-tip-instability-table",
                 highlightOnHover=True,
             )
@@ -2029,10 +1754,7 @@ def register_clade_explore_callbacks():
         else:
             table = dmc.Text(
                 f"No taxa matching '{(search_text or '').strip()}'.",
-                size="xs",
-                c="dimmed",
-                ta="center",
-                mt="md",
+                size="xs", c="dimmed", ta="center", mt="md",
             )
             summary = f"0 of {len(tip_rows)} tips"
 
@@ -2542,32 +2264,10 @@ def register_clade_explore_callbacks():
             if not same_pair:
                 return no_update, no_update, no_update, False
             # Clear dynamic overlays back to the dimmed skeleton on dismiss / filter change.
-            patch = Patch()
-            for idx in (
-                _TANGLEGRAM_MRCA_SUBTREE,
-                _TANGLEGRAM_SISTER_BRANCH_LEFT,
-                _TANGLEGRAM_SISTER_BRANCH_RIGHT,
-            ):
-                patch["data"][idx]["x"] = []
-                patch["data"][idx]["y"] = []
-            for idx in (
-                _TANGLEGRAM_TIP_SISTER_CONN_LEFT,
-                _TANGLEGRAM_TIP_SISTER_CONN_RIGHT,
-                _TANGLEGRAM_TIP_SISTER_TIPS_LEFT,
-                _TANGLEGRAM_TIP_SISTER_TIPS_RIGHT,
-                _TANGLEGRAM_HIGHLIGHT_LEFT,
-                _TANGLEGRAM_HIGHLIGHT_RIGHT,
-                _TANGLEGRAM_CONNECTORS,
-                _TANGLEGRAM_MRCA_MARKER,
-                _TANGLEGRAM_SISTER_MRCA_LEFT,
-                _TANGLEGRAM_SISTER_MRCA_RIGHT,
-                _TANGLEGRAM_COMPLEMENT_TIPS,
-                _TANGLEGRAM_COMPLEMENT_CONN,
-            ):
-                patch["data"][idx]["x"] = []
-                patch["data"][idx]["y"] = []
-                patch["data"][idx]["text"] = []
-            return patch, no_update, "", False
+            return (
+                _patch_traces({idx: None for idx in _TANGLEGRAM_DYNAMIC_INDICES}),
+                no_update, "", False,
+            )
 
         if not uid1 or not uid2:
             return no_update, no_update, no_update, no_update
@@ -2576,8 +2276,7 @@ def register_clade_explore_callbacks():
         if layout is None:
             return no_update, no_update, no_update, no_update
 
-        tips1 = layout["tips1"]
-        tips2 = layout["tips2"]
+        tips1, tips2 = layout["tips1"], layout["tips2"]
         right_start = layout["right_start"]
         kind = click_data.get("kind", "clade")
 
@@ -2590,27 +2289,11 @@ def register_clade_explore_callbacks():
                 return no_update, no_update, no_update, no_update
 
             highlight = {taxon}
-            hl_left = _highlight_overlay_trace(tips1, highlight)
-            hl_right = _highlight_overlay_trace(tips2, highlight)
-            connectors = _connector_overlay_trace(tips1, tips2, highlight)
             mrca_subtree = _branch_overlay_trace([], [], _MRCA_ACCENT)
-            mrca_marker = _mrca_diamond_trace([], [], [], _MRCA_MARKER)
-            (
-                sister_branch_left,
-                sister_branch_right,
-                tip_sister_conn_left,
-                tip_sister_conn_right,
-                tip_sister_tips_left,
-                tip_sister_tips_right,
-                sister_mrca_left,
-                sister_mrca_right,
-            ) = _tip_sister_overlay_traces(taxon, layout, connect=bool(sister_on))
-            comp_tips = _complement_tips_trace(set(), tips1, tips2)
-            comp_conn = _complement_connector_trace(tips1, tips2, set(), set())
-            tip_row = next(
-                (r for r in (cached.get("tip_rows") or []) if r["taxon"] == taxon),
-                None,
-            )
+            mrca_marker = _mrca_diamond_trace([], [], [], _MRCA_MARKER, size=10)
+            sister_traces = _tip_sister_overlay_traces(taxon, layout, connect=bool(sister_on))
+            comp_traces = _complement_overlay_traces(set(), set(), tips1, tips2)
+            tip_row = next((r for r in (cached.get("tip_rows") or []) if r["taxon"] == taxon), None)
             title_children = _tanglegram_tip_title_children(taxon, tip_row)
             complement_disabled = True
         else:
@@ -2622,92 +2305,44 @@ def register_clade_explore_callbacks():
 
             entry1 = state.get_consensus_tree_registry_entry(uid1)
             entry2 = state.get_consensus_tree_registry_entry(uid2)
-            cols1 = set(entry1.get("cols_in_consensus_tree") or []) if entry1 else set()
-            cols2 = set(entry2.get("cols_in_consensus_tree") or []) if entry2 else set()
-            in_1 = column_j in cols1
-            in_2 = column_j in cols2
+            in_1 = bool(entry1 and column_j in (entry1.get("cols_in_consensus_tree") or ()))
+            in_2 = bool(entry2 and column_j in (entry2.get("cols_in_consensus_tree") or ()))
             label1 = entry1["name"] if entry1 else "Group 1"
             label2 = entry2["name"] if entry2 else "Group 2"
 
-            hl_left = _highlight_overlay_trace(tips1, highlight)
-            hl_right = _highlight_overlay_trace(tips2, highlight)
-            connectors = _connector_overlay_trace(tips1, tips2, highlight)
-            mrca_subtree, mrca_marker, complement_per_tree = _build_mrca_traces(
-                highlight, layout
+            mrca_subtree, mrca_marker, comp = _build_mrca_traces(highlight, layout)
+            sister_traces = _clade_sister_overlay_traces(highlight, layout, connect=bool(sister_on))
+            comp_traces = (
+                _complement_overlay_traces(comp["tips1"], comp["tips2"], tips1, tips2)
+                if complement_on else _complement_overlay_traces(set(), set(), tips1, tips2)
             )
-            (
-                sister_branch_left,
-                sister_branch_right,
-                tip_sister_conn_left,
-                tip_sister_conn_right,
-                tip_sister_tips_left,
-                tip_sister_tips_right,
-                sister_mrca_left,
-                sister_mrca_right,
-            ) = _clade_sister_overlay_traces(highlight, layout, connect=bool(sister_on))
-            complement1 = complement_per_tree["tips1"]
-            complement2 = complement_per_tree["tips2"]
-            title_children = _tanglegram_title_children(
-                label1, label2, highlight, in_1=in_1, in_2=in_2,
-            )
-            if complement_on:
-                comp_tips = _complement_tips_trace(complement1 | complement2, tips1, tips2)
-                comp_conn = _complement_connector_trace(
-                    tips1, tips2, complement1, complement2,
-                )
-            else:
-                comp_tips = _complement_tips_trace(set(), tips1, tips2)
-                comp_conn = _complement_connector_trace(tips1, tips2, set(), set())
+            title_children = _tanglegram_title_children(label1, label2, highlight, in_1=in_1, in_2=in_2)
             complement_disabled = False
 
+        dynamic = {
+            _TANGLEGRAM_MRCA_SUBTREE: mrca_subtree,
+            _TANGLEGRAM_HIGHLIGHT_LEFT: _highlight_overlay_trace(tips1, highlight),
+            _TANGLEGRAM_HIGHLIGHT_RIGHT: _highlight_overlay_trace(tips2, highlight),
+            _TANGLEGRAM_CONNECTORS: _connector_overlay_trace(tips1, tips2, highlight),
+            _TANGLEGRAM_MRCA_MARKER: mrca_marker,
+            **sister_traces,
+            **comp_traces,
+        }
         if same_pair:
-            patch = Patch()
-            for idx, trace in (
-                (_TANGLEGRAM_MRCA_SUBTREE,        mrca_subtree),
-                (_TANGLEGRAM_SISTER_BRANCH_LEFT,  sister_branch_left),
-                (_TANGLEGRAM_SISTER_BRANCH_RIGHT, sister_branch_right),
-            ):
-                patch["data"][idx]["x"] = trace["x"]
-                patch["data"][idx]["y"] = trace["y"]
-            for idx, trace in (
-                (_TANGLEGRAM_TIP_SISTER_CONN_LEFT,  tip_sister_conn_left),
-                (_TANGLEGRAM_TIP_SISTER_CONN_RIGHT, tip_sister_conn_right),
-                (_TANGLEGRAM_TIP_SISTER_TIPS_LEFT,  tip_sister_tips_left),
-                (_TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, tip_sister_tips_right),
-                (_TANGLEGRAM_HIGHLIGHT_LEFT,        hl_left),
-                (_TANGLEGRAM_HIGHLIGHT_RIGHT,       hl_right),
-                (_TANGLEGRAM_CONNECTORS,            connectors),
-                (_TANGLEGRAM_MRCA_MARKER,           mrca_marker),
-                (_TANGLEGRAM_SISTER_MRCA_LEFT,      sister_mrca_left),
-                (_TANGLEGRAM_SISTER_MRCA_RIGHT,     sister_mrca_right),
-                (_TANGLEGRAM_COMPLEMENT_TIPS,       comp_tips),
-                (_TANGLEGRAM_COMPLEMENT_CONN,       comp_conn),
-            ):
-                patch["data"][idx]["x"] = trace["x"]
-                patch["data"][idx]["y"] = trace["y"]
-                patch["data"][idx]["text"] = trace["text"]
-            return patch, no_update, title_children, complement_disabled
+            return _patch_traces(dynamic), no_update, title_children, complement_disabled
 
         skel = layout["skeleton_traces"]
-        traces = [
-            skel[0], skel[2], mrca_subtree, sister_branch_left, sister_branch_right,
-            skel[1], skel[3], tip_sister_conn_left, tip_sister_conn_right,
-            tip_sister_tips_left, tip_sister_tips_right,
-            hl_left, hl_right, connectors, mrca_marker,
-            sister_mrca_left, sister_mrca_right,
-            comp_tips, comp_conn,
-        ]
-        height = _tanglegram_height(px_per_tip, layout["max_y"])
+        all_traces = {0: skel[0], 1: skel[2], 5: skel[1], 6: skel[3], **dynamic}
         fig = go.Figure(data=[
             t if isinstance(t, go.Scatter) else go.Scatter(**t)
-            for t in traces
+            for t in (all_traces[i] for i in range(19))
         ])
         backbone = _backbone_color()
         fig.data[0].line.color = backbone
         fig.data[1].line.color = backbone
         fig.update_layout(
             template=get_template(),
-            height=height,
+            height=_tanglegram_height(px_per_tip, layout["max_y"]),
             margin=dict(l=10, r=10, t=10, b=10),
             xaxis=dict(visible=False, range=[-0.05, right_start + 1.05]),
             yaxis=dict(visible=False),
@@ -2798,16 +2433,7 @@ def register_clade_explore_callbacks():
         prevent_initial_call=True,
     )
     def toggle_complement_highlights(checked, click_data, uid1, uid2, current_pair):
-        """Show or hide the complementary-tip green overlay when the
-        toggle is flipped, without requiring a new scatter click.
-
-        Patches only the two green overlay traces; the grey tip base is left
-        untouched because the green markers simply draw on top of it. Hiding
-        empties the green x/y/text; showing resolves the last clicked split
-        from its managed result and rebuilds them. Their styling was baked in
-        at first render, so the patch never re-sends marker/line/mode.
-        """
-        # Need a rendered clade tanglegram for this exact pair — disabled in tip mode.
+        """Show or hide the complementary-tip green overlay without a new scatter click."""
         if (
             not click_data
             or click_data.get("kind") == "tip"
@@ -2819,38 +2445,18 @@ def register_clade_explore_callbacks():
         layout = _get_tanglegram_layout(uid1, uid2)
         if layout is None:
             return no_update
-
-        patch = Patch()
         if not checked:
-            for idx in (_TANGLEGRAM_COMPLEMENT_TIPS, _TANGLEGRAM_COMPLEMENT_CONN):
-                patch["data"][idx]["x"] = []
-                patch["data"][idx]["y"] = []
-                patch["data"][idx]["text"] = []
-            return patch
-
+            return _patch_traces({
+                _TANGLEGRAM_COMPLEMENT_TIPS: None,
+                _TANGLEGRAM_COMPLEMENT_CONN: None,
+            })
         resolved = _resolved_clade(click_data, expected_pair=(uid1, uid2))
         if resolved is None:
             return no_update
-        highlight = set(resolved["tip_names"])
-
-        _, _, complement_per_tree = _build_mrca_traces(highlight, layout)
-        complement1 = complement_per_tree["tips1"]
-        complement2 = complement_per_tree["tips2"]
-
-        tips1 = layout["tips1"]
-        tips2 = layout["tips2"]
-
-        comp_tips = _complement_tips_trace(complement1 | complement2, tips1, tips2)
-        comp_conn = _complement_connector_trace(tips1, tips2, complement1, complement2)
-
-        for idx, trace in (
-            (_TANGLEGRAM_COMPLEMENT_TIPS, comp_tips),
-            (_TANGLEGRAM_COMPLEMENT_CONN, comp_conn),
-        ):
-            patch["data"][idx]["x"] = trace["x"]
-            patch["data"][idx]["y"] = trace["y"]
-            patch["data"][idx]["text"] = trace["text"]
-        return patch
+        comp = _complement_tips_for_clade(set(resolved["tip_names"]), layout)
+        return _patch_traces(
+            _complement_overlay_traces(comp["tips1"], comp["tips2"], layout["tips1"], layout["tips2"])
+        )
 
     @callback(
         Output("clade-freq-tanglegram", "figure", allow_duplicate=True),
@@ -2871,54 +2477,15 @@ def register_clade_explore_callbacks():
 
         if click_data.get("kind") == "tip":
             cached = state.get_clade_frequency_result(click_data.get("result_key"))
-            if cached is None or tuple(cached.get("pair", ())) != (uid1, uid2):
-                return no_update
             taxon = str(click_data.get("taxon") or "")
-            if not taxon:
+            if cached is None or tuple(cached.get("pair", ())) != (uid1, uid2) or not taxon:
                 return no_update
-            (
-                branch_left,
-                branch_right,
-                conn_left,
-                conn_right,
-                tips_left,
-                tips_right,
-                mrca_left,
-                mrca_right,
-            ) = _tip_sister_overlay_traces(taxon, layout, connect=bool(checked))
+            sister_traces = _tip_sister_overlay_traces(taxon, layout, connect=bool(checked))
         else:
             resolved = _resolved_clade(click_data, expected_pair=(uid1, uid2))
             if resolved is None:
                 return no_update
-            (
-                branch_left,
-                branch_right,
-                conn_left,
-                conn_right,
-                tips_left,
-                tips_right,
-                mrca_left,
-                mrca_right,
-            ) = _clade_sister_overlay_traces(
+            sister_traces = _clade_sister_overlay_traces(
                 set(resolved["tip_names"]), layout, connect=bool(checked)
             )
-
-        patch = Patch()
-        for idx, trace in (
-            (_TANGLEGRAM_SISTER_BRANCH_LEFT,  branch_left),
-            (_TANGLEGRAM_SISTER_BRANCH_RIGHT, branch_right),
-        ):
-            patch["data"][idx]["x"] = trace["x"]
-            patch["data"][idx]["y"] = trace["y"]
-        for idx, trace in (
-            (_TANGLEGRAM_TIP_SISTER_CONN_LEFT,  conn_left),
-            (_TANGLEGRAM_TIP_SISTER_CONN_RIGHT, conn_right),
-            (_TANGLEGRAM_TIP_SISTER_TIPS_LEFT,  tips_left),
-            (_TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, tips_right),
-            (_TANGLEGRAM_SISTER_MRCA_LEFT,      mrca_left),
-            (_TANGLEGRAM_SISTER_MRCA_RIGHT,     mrca_right),
-        ):
-            patch["data"][idx]["x"] = trace["x"]
-            patch["data"][idx]["y"] = trace["y"]
-            patch["data"][idx]["text"] = trace["text"]
-        return patch
+        return _patch_traces(sister_traces)

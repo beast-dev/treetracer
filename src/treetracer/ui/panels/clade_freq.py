@@ -12,13 +12,35 @@ from dash import dcc, html
 from ...icons import icon
 
 
+def _range_slider_wrap(wrap_id, title, *, hidden=False, **slider_kwargs):
+    return html.Div(
+        dmc.Stack([
+            dmc.Text(title, size="sm", fw=500),
+            dmc.RangeSlider(
+                w=260, size="md", styles={"markLabel": {"fontSize": "12px"}},
+                **slider_kwargs,
+            ),
+        ], gap=6),
+        id=wrap_id,
+        style={"display": "none"} if hidden else None,
+    )
+
+
+def _toolbar_switch(switch_id, label, color, tooltip):
+    return dmc.Tooltip(
+        label=tooltip,
+        position="bottom",
+        withArrow=True,
+        children=dmc.Switch(id=switch_id, label=label, checked=False, size="sm", color=color),
+    )
+
+
 def _add_clade_freq_panel():
     """Output paper for the Clade Frequency Comparison feature.
 
-    The CONTROLS — two consensus-tree dropdowns and the Compare button —
-    live in ``clade-consensus-tree-paper``. This paper holds the output
-    surface: scatter controls, side-by-side scatter + Tip Instability Table,
-    and the tanglegram below.
+    The controls (consensus-tree dropdowns and Compare button) live in
+    ``clade-consensus-tree-paper``. This paper holds the output surface:
+    scatter controls, side-by-side scatter + Tip Instability Table, and tanglegram.
     """
     return dmc.Paper([
         dmc.Group([
@@ -31,11 +53,7 @@ def _add_clade_freq_panel():
 
         dmc.Space(h=10),
 
-        # Controls strip above the scatter. Keep ``clade-freq-exclusive-only``
-        # as the direct last child of this space-between Group (pinned by
-        # ``test_app_smoke``). Two dedicated slider wrappers toggle CSS display
-        # on mode switch so Dash never evaluates an integer size threshold
-        # against [0, 1] instability.
+        # Keep ``clade-freq-exclusive-only`` as direct last child of this Group (test_app_smoke).
         dmc.Group(
             [
                 dmc.Group(
@@ -53,10 +71,7 @@ def _add_clade_freq_panel():
                                 label="Color & filter by",
                                 data=[
                                     {"value": "clade_size", "label": "Clade size"},
-                                    {
-                                        "value": "clade_instability",
-                                        "label": "Clade instability",
-                                    },
+                                    {"value": "clade_instability", "label": "Clade instability"},
                                 ],
                                 value="clade_size",
                                 allowDeselect=False,
@@ -64,92 +79,45 @@ def _add_clade_freq_panel():
                                 w=185,
                             ),
                         ),
-                        html.Div(
-                            dmc.Stack(
-                                [
-                                    dmc.Text("Clade size range", size="sm", fw=500),
-                                    dmc.RangeSlider(
-                                        id="clade-freq-min-clade-size",
-                                        min=2,
-                                        max=50,
-                                        step=1,
-                                        minRange=0,
-                                        value=[2, 50],
-                                        w=260,
-                                        size="md",
-                                        thumbFromLabel="Minimum clade size",
-                                        thumbToLabel="Maximum clade size",
-                                        marks=[
-                                            {"value": 2, "label": "2"},
-                                            {"value": 10, "label": "10"},
-                                            {"value": 25, "label": "25"},
-                                            {"value": 50, "label": "50"},
-                                        ],
-                                        styles={"markLabel": {"fontSize": "12px"}},
-                                    ),
-                                ],
-                                gap=6,
-                            ),
-                            id="clade-freq-size-slider-wrap",
+                        _range_slider_wrap(
+                            "clade-freq-size-slider-wrap",
+                            "Clade size range",
+                            id="clade-freq-min-clade-size",
+                            min=2, max=50, step=1, minRange=0, value=[2, 50],
+                            thumbFromLabel="Minimum clade size",
+                            thumbToLabel="Maximum clade size",
+                            marks=[{"value": v, "label": str(v)} for v in (2, 10, 25, 50)],
                         ),
-                        html.Div(
-                            dmc.Stack(
-                                [
-                                    dmc.Text(
-                                        "Clade instability range",
-                                        size="sm",
-                                        fw=500,
-                                    ),
-                                    dmc.RangeSlider(
-                                        id="clade-freq-min-instability",
-                                        min=0.0,
-                                        max=1.0,
-                                        step=0.05,
-                                        minRange=0.0,
-                                        precision=2,
-                                        value=[0.0, 1.0],
-                                        w=260,
-                                        size="md",
-                                        thumbFromLabel="Minimum clade instability",
-                                        thumbToLabel="Maximum clade instability",
-                                        marks=[
-                                            {"value": 0.0, "label": "0.0"},
-                                            {"value": 0.25, "label": "0.25"},
-                                            {"value": 0.5, "label": "0.50"},
-                                            {"value": 0.75, "label": "0.75"},
-                                            {"value": 1.0, "label": "1.0"},
-                                        ],
-                                        styles={"markLabel": {"fontSize": "12px"}},
-                                    ),
-                                ],
-                                gap=6,
-                            ),
-                            id="clade-freq-instability-slider-wrap",
-                            style={"display": "none"},
+                        _range_slider_wrap(
+                            "clade-freq-instability-slider-wrap",
+                            "Clade instability range",
+                            hidden=True,
+                            id="clade-freq-min-instability",
+                            min=0.0, max=1.0, step=0.05, minRange=0.0, precision=2, value=[0.0, 1.0],
+                            thumbFromLabel="Minimum clade instability",
+                            thumbToLabel="Maximum clade instability",
+                            marks=[
+                                {"value": 0.0, "label": "0.0"},
+                                {"value": 0.25, "label": "0.25"},
+                                {"value": 0.5, "label": "0.50"},
+                                {"value": 0.75, "label": "0.75"},
+                                {"value": 1.0, "label": "1.0"},
+                            ],
                         ),
                     ],
-                    gap="lg",
-                    align="flex-end",
-                    wrap="wrap",
+                    gap="lg", align="flex-end", wrap="wrap",
                 ),
                 dmc.Checkbox(
                     id="clade-freq-exclusive-only",
-                    label=(
-                        "Show only clades present in a single consensus tree"
-                    ),
+                    label="Show only clades present in a single consensus tree",
                     checked=False,
                     size="sm",
                 ),
             ],
-            justify="space-between",
-            align="center",
-            w="100%",
-            mt=4,
-            mb=0,
+            justify="space-between", align="center", w="100%", mt=4, mb=0,
         ),
 
-        # Slider marks overhang ~18px below the track; separate them cleanly
-        # from the scatter banner and Tip Instability card below.
+        # Slider marks overhang ~18px below the track; separate them from the cards below.
         dmc.Divider(mt=24, mb="sm"),
 
         dmc.Grid(
@@ -159,27 +127,18 @@ def _add_clade_freq_panel():
                         dmc.Group(
                             [
                                 dmc.Text(
-                                    "",
-                                    id="clade-freq-tip-filter-banner-text",
-                                    className="tt-tip-filter-banner-text",
-                                    size="xs",
-                                    fw=600,
+                                    "", id="clade-freq-tip-filter-banner-text",
+                                    className="tt-tip-filter-banner-text", size="xs", fw=600,
                                 ),
                                 dmc.ActionIcon(
-                                    "×",
-                                    id="clade-freq-tip-banner-dismiss",
-                                    size="xs",
-                                    variant="subtle",
-                                    color="red",
+                                    "×", id="clade-freq-tip-banner-dismiss",
+                                    size="xs", variant="subtle", color="red",
                                     **{"aria-label": "Clear selected tip"},
                                 ),
                             ],
                             id="clade-freq-tip-filter-banner",
                             className="tt-tip-filter-banner",
-                            gap=6,
-                            align="center",
-                            wrap="nowrap",
-                            style={"display": "none"},
+                            gap=6, align="center", wrap="nowrap", style={"display": "none"},
                         ),
                         dcc.Loading(
                             html.Div(id="clade-freq-plot"),
@@ -198,180 +157,91 @@ def _add_clade_freq_panel():
                                         [
                                             dmc.Text("Tip Instability", fw=600, size="sm"),
                                             dmc.Badge(
-                                                "",
-                                                id="tip-instability-badge",
-                                                variant="light",
-                                                color="red",
-                                                size="sm",
+                                                "", id="tip-instability-badge",
+                                                variant="light", color="red", size="sm",
                                                 style={"display": "none"},
                                             ),
                                         ],
                                         gap="xs",
                                     ),
                                     dmc.Button(
-                                        "Export TSV",
-                                        id="tip-instability-export-btn",
+                                        "Export TSV", id="tip-instability-export-btn",
                                         leftSection=icon("tabler:download", size=14),
-                                        variant="light",
-                                        size="xs",
-                                        disabled=True,
+                                        variant="light", size="xs", disabled=True,
                                     ),
                                 ],
-                                justify="space-between",
-                                align="center",
+                                justify="space-between", align="center",
                             ),
                             dmc.Group(
                                 [
                                     dmc.TextInput(
                                         id="tip-instability-search",
                                         placeholder="Search taxon...",
-                                        size="xs",
-                                        style={"flex": "1"},
+                                        size="xs", style={"flex": "1"},
                                     ),
                                     dmc.Select(
                                         id="tip-instability-sort",
-                                        size="xs",
-                                        w=150,
-                                        allowDeselect=False,
-                                        value="d_sis",
+                                        size="xs", w=150, allowDeselect=False, value="d_sis",
                                         data=[
-                                            {
-                                                "value": "d_sis",
-                                                "label": "D_sis (desc)",
-                                            },
-                                            {
-                                                "value": "combined_instability",
-                                                "label": "N_comb (desc)",
-                                            },
-                                            {
-                                                "value": "instab_1",
-                                                "label": "N_G1 (desc)",
-                                            },
-                                            {
-                                                "value": "instab_2",
-                                                "label": "N_G2 (desc)",
-                                            },
-                                            {
-                                                "value": "taxon",
-                                                "label": "Taxon (A–Z)",
-                                            },
+                                            {"value": "d_sis", "label": "D_sis (desc)"},
+                                            {"value": "combined_instability", "label": "N_comb (desc)"},
+                                            {"value": "instab_1", "label": "N_G1 (desc)"},
+                                            {"value": "instab_2", "label": "N_G2 (desc)"},
+                                            {"value": "taxon", "label": "Taxon (A–Z)"},
                                         ],
                                     ),
                                 ],
                                 id="tip-instability-controls",
-                                gap="xs",
-                                mt="xs",
-                                mb="xs",
-                                wrap="nowrap",
+                                gap="xs", mt="xs", mb="xs", wrap="nowrap",
                             ),
-                            html.Div(
-                                id="tip-instability-table-body",
-                                className="tt-tip-instability-scroll",
-                            ),
+                            html.Div(id="tip-instability-table-body", className="tt-tip-instability-scroll"),
                             dmc.Group(
                                 [
-                                    dmc.Text(
-                                        "",
-                                        id="tip-instability-summary",
-                                        size="xs",
-                                        c="dimmed",
-                                    ),
+                                    dmc.Text("", id="tip-instability-summary", size="xs", c="dimmed"),
                                     dmc.Button(
-                                        "Show more",
-                                        id="tip-instability-show-more",
-                                        variant="subtle",
-                                        size="compact-xs",
-                                        style={"display": "none"},
+                                        "Show more", id="tip-instability-show-more",
+                                        variant="subtle", size="compact-xs", style={"display": "none"},
                                     ),
                                 ],
                                 id="tip-instability-pagination-bar",
-                                justify="space-between",
-                                align="center",
-                                mt=6,
+                                justify="space-between", align="center", mt=6,
                             ),
                             html.Div(
                                 dmc.Text(
                                     "Click ⊙ on any taxon to highlight its jump in "
                                     "the tanglegram and filter the scatter to clades "
                                     "containing it.",
-                                    size="xs",
-                                    c="dimmed",
+                                    size="xs", c="dimmed",
                                 ),
                                 id="tip-instability-detail-footer",
                                 className="tt-tip-instability-footer",
                             ),
                         ],
-                        withBorder=True,
-                        radius="sm",
-                        p="sm",
-                        className="tt-tip-instability-card",
+                        withBorder=True, radius="sm", p="sm", className="tt-tip-instability-card",
                     ),
                     span={"base": 12, "lg": 6},
                 ),
             ],
-            gutter="md",
-            align="stretch",
-            mb="sm",
+            gutter="md", align="stretch", mb="sm",
         ),
-        # Tanglegram + its vertical Expand-tree slider. The slider
-        # scales the figure's y-axis so it reads naturally as a
-        # vertical control on the right edge of the chart. Static
-        # dcc.Graph so ``dash.Patch`` can update only the dynamic
-        # traces (highlight markers + connectors) on each click —
-        # the branches and grey-tips skeleton stays put. The
-        # tanglegram-pair-store tracks which consensus tree pair is currently
-        # rendered so the callback knows when a full rebuild is
-        # required (different uids) vs a Patch-only update.
-        # Sticky header above the tanglegram: holds the selection title and
-        # horizontal overlay toggles so both stay visible when the user
-        # expands and scrolls down a tall tree. Sticks below the pinned tab
-        # strip (header offset + 42px) with zIndex 1 (under the tabs at 2,
-        # above the scrolling graph at 0).
+        # Sticky tanglegram header + centered horizontal overlay toggles.
         html.Div(
             [
-                html.Div(
-                    id="clade-freq-tanglegram-title",
-                    className="tt-tanglegram-title",
-                ),
+                html.Div(id="clade-freq-tanglegram-title", className="tt-tanglegram-title"),
                 dmc.Group(
                     [
-                        dmc.Tooltip(
-                            label=(
-                                "Connect G1 (blue) and G2 (green) immediate sister "
-                                "clades across both trees (monophyletic sides only)"
-                            ),
-                            position="bottom",
-                            withArrow=True,
-                            children=dmc.Switch(
-                                id="tanglegram-sister-toggle",
-                                label="Connect sisters",
-                                checked=False,
-                                size="sm",
-                                color="blue",
-                            ),
+                        _toolbar_switch(
+                            "tanglegram-sister-toggle", "Connect sisters", "blue",
+                            "Connect G1 (blue) and G2 (green) immediate sister clades across both trees (monophyletic sides only)",
                         ),
                         dmc.Divider(orientation="vertical", h=16),
-                        dmc.Tooltip(
-                            label=(
-                                "Highlight tips inside the MRCA that are not part "
-                                "of the selected clade"
-                            ),
-                            position="bottom",
-                            withArrow=True,
-                            children=dmc.Switch(
-                                id="tanglegram-complement-toggle",
-                                label="Clade complement",
-                                checked=False,
-                                size="sm",
-                                color="green",
-                            ),
+                        _toolbar_switch(
+                            "tanglegram-complement-toggle", "Clade complement", "green",
+                            "Highlight tips inside the MRCA that are not part of the selected clade",
                         ),
                     ],
                     className="tt-tanglegram-toolbar",
-                    gap="lg",
-                    align="center",
-                    justify="center",
-                    wrap="wrap",
+                    gap="lg", align="center", justify="center", wrap="wrap",
                 ),
             ],
             className="tt-tanglegram-sticky-header",

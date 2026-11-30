@@ -29,22 +29,10 @@ _LOWEST_BIT = np.array(
 )
 
 _TSV_COLUMNS = (
-    "taxon",
-    "d_sis",
-    "r2_sis",
-    "n_eff_1",
-    "n_eff_2",
-    "n_eff_comb",
-    "instab_1",
-    "instab_2",
-    "combined_instability",
-    "n_sisters_1",
-    "n_sisters_2",
-    "n_sisters_comb",
-    "p_cherry_1",
-    "p_cherry_2",
-    "top_sister_1",
-    "top_sister_2",
+    "taxon", "d_sis", "r2_sis", "n_eff_1", "n_eff_2", "n_eff_comb",
+    "instab_1", "instab_2", "combined_instability",
+    "n_sisters_1", "n_sisters_2", "n_sisters_comb",
+    "p_cherry_1", "p_cherry_2", "top_sister_1", "top_sister_2",
 )
 
 
@@ -99,46 +87,26 @@ def _load_split_arrays(
     """Selectively read only v3 split arrays, skipping clade_columns and heights."""
     if not snapshot_has_rooted_facts(snapshot):
         raise ValueError("snapshot does not contain version-3 rooted facts")
-
-    files = set(
-        getattr(snapshot, "files", None)
-        or snapshot.keys()  # type: ignore[union-attr]
-    )
+    files = set(getattr(snapshot, "files", None) or snapshot.keys())  # type: ignore[union-attr]
     required = {
-        "rooted_facts_format_version",
-        "rooted_facts_n_clades",
-        "rooted_facts_splits_per_tree",
-        "rooted_facts_n_observed_splits",
-        "rooted_facts_split_table",
-        "rooted_facts_split_ids",
+        "rooted_facts_format_version", "rooted_facts_n_clades",
+        "rooted_facts_splits_per_tree", "rooted_facts_n_observed_splits",
+        "rooted_facts_split_table", "rooted_facts_split_ids",
+        *(("rooted_facts_packed_clades",) if packed_clades is None else ()),
+        *(("rooted_facts_leaf_names",) if leaf_names is None else ()),
     }
-    if packed_clades is None:
-        required.add("rooted_facts_packed_clades")
-    if leaf_names is None:
-        required.add("rooted_facts_leaf_names")
-    missing = required.difference(files)
-    if missing:
-        raise ValueError(
-            f"persisted rooted facts are missing: {', '.join(sorted(missing))}"
-        )
-
-    version = _npz_scalar(snapshot, "rooted_facts_format_version")
-    if version != ROOTED_FACTS_FORMAT_VERSION:
-        raise ValueError(
-            f"unsupported persisted rooted-facts format version {version}; "
-            f"expected {ROOTED_FACTS_FORMAT_VERSION}"
-        )
+    if missing := required.difference(files):
+        raise ValueError(f"persisted rooted facts are missing: {', '.join(sorted(missing))}")
+    if (ver := _npz_scalar(snapshot, "rooted_facts_format_version")) != ROOTED_FACTS_FORMAT_VERSION:
+        raise ValueError(f"unsupported persisted rooted-facts format version {ver}; expected {ROOTED_FACTS_FORMAT_VERSION}")
 
     if leaf_names is None:
         raw_leaves = np.asarray(snapshot["rooted_facts_leaf_names"])
         if raw_leaves.ndim != 1 or raw_leaves.dtype.kind not in "US":
             raise ValueError("persisted rooted-facts leaf names must be text")
-        leaves = _normalise_leaf_names(raw_leaves)
-    else:
-        leaves = _normalise_leaf_names(leaf_names)
-
-    n_taxa = len(leaves)
-    if n_taxa < 2:
+        leaf_names = raw_leaves
+    leaves = _normalise_leaf_names(leaf_names)
+    if (n_taxa := len(leaves)) < 2:
         raise ValueError("sister-clade instability requires at least two taxa")
 
     n_clades = _npz_scalar(snapshot, "rooted_facts_n_clades")
@@ -149,34 +117,17 @@ def _load_split_arrays(
 
     packed_shape = (n_clades, (n_taxa + 7) // 8)
     if packed_clades is None:
-        loaded_packed = _npz_array(
-            snapshot,
-            "rooted_facts_packed_clades",
-            dtype=np.dtype(np.uint8),
-            shape=packed_shape,
-        )
+        loaded_packed = _npz_array(snapshot, "rooted_facts_packed_clades", dtype=np.dtype(np.uint8), shape=packed_shape)
     else:
         loaded_packed = np.asarray(packed_clades)
         if loaded_packed.dtype != np.dtype(np.uint8) or loaded_packed.shape != packed_shape:
             raise ValueError("preloaded packed_clades disagrees with persisted rooted facts")
 
-    split_table = _npz_array(
-        snapshot,
-        "rooted_facts_split_table",
-        dtype=np.dtype(np.uint32),
-        shape=(n_observed_splits, 3),
-    )
+    split_table = _npz_array(snapshot, "rooted_facts_split_table", dtype=np.dtype(np.uint32), shape=(n_observed_splits, 3))
     split_ids = np.asarray(snapshot["rooted_facts_split_ids"])
-    if (
-        split_ids.dtype != np.dtype(np.uint32)
-        or split_ids.ndim != 2
-        or split_ids.shape[1] != splits_per_tree
-        or split_ids.shape[0] < 1
-    ):
+    if split_ids.dtype != np.dtype(np.uint32) or split_ids.ndim != 2 or split_ids.shape[1] != splits_per_tree or split_ids.shape[0] < 1:
         raise ValueError("persisted 'rooted_facts_split_ids' has invalid dtype or shape")
-    if not split_ids.flags.c_contiguous:
-        split_ids = np.ascontiguousarray(split_ids)
-    return loaded_packed, split_table, split_ids, leaves
+    return loaded_packed, split_table, np.ascontiguousarray(split_ids), leaves
 
 
 def _normalise_row_indices(
@@ -249,27 +200,27 @@ def _format_top_sisters(
     *,
     sizes: np.ndarray,
 ) -> str:
-    if probs is None:
+    if probs is None or not len(observed := np.flatnonzero(probs > 0.0)):
         return "—"
-    observed = np.flatnonzero(probs > 0.0)
-    if len(observed) == 0:
-        return "—"
-
     ordered = sorted(
         observed.tolist(),
         key=lambda i: (-float(probs[i]), int(sizes[sisters[i]]), int(sisters[i])),
     )
     kept = [i for i in ordered if float(probs[i]) >= 0.05][:2] or ordered[:1]
+    return ", ".join(
+        f"{m}-tip {'cherry' if m == 1 else 'sister'} ({_format_pct(float(probs[i]))})"
+        for i in kept
+        for m in (int(sizes[int(sisters[i])]),)
+    )
 
-    parts = []
-    for i in kept:
-        m = int(sizes[int(sisters[i])])
-        pct = _format_pct(float(probs[i]))
-        if m == 1:
-            parts.append(f"1-tip cherry ({pct})")
-        else:
-            parts.append(f"{m}-tip sister ({pct})")
-    return ", ".join(parts)
+
+def _score_distribution(
+    probs: np.ndarray | None, jaccard: np.ndarray | None
+) -> tuple[float | None, float | None]:
+    if probs is None:
+        return None, None
+    sim = 1.0 if jaccard is None else float(probs @ jaccard @ probs)
+    return float(np.clip(1.0 - sim, 0.0, 1.0)), _effective_sisters(sim)
 
 
 def compute_sister_instability_from_arrays(
@@ -352,40 +303,25 @@ def compute_sister_instability_from_arrays(
         p1 = (n1.astype(np.float64) / float(m1)) if m1 > 0 else None
         p2 = (n2.astype(np.float64) / float(m2)) if m2 > 0 else None
 
-        if len(sisters) <= 1:
-            i_comb = 0.0
-            n_eff_comb = 1.0
-            i1 = 0.0 if p1 is not None else None
-            n_eff_1 = 1.0 if p1 is not None else None
-            i2 = 0.0 if p2 is not None else None
-            n_eff_2 = 1.0 if p2 is not None else None
-            d_sis = 0.0 if (p1 is not None and p2 is not None) else None
-        else:
-            jaccard = _pairwise_jaccard(
+        jaccard = (
+            None
+            if len(sisters) <= 1
+            else _pairwise_jaccard(
                 packed_clades, sizes, sisters, n_taxa, packed_threshold=packed_threshold
             )
-            s_comb = float(p_comb @ jaccard @ p_comb)
-            i_comb = float(np.clip(1.0 - s_comb, 0.0, 1.0))
-            n_eff_comb = _effective_sisters(s_comb)
-            if p1 is not None:
-                s1 = float(p1 @ jaccard @ p1)
-                i1 = float(np.clip(1.0 - s1, 0.0, 1.0))
-                n_eff_1 = _effective_sisters(s1)
-            else:
-                i1 = None
-                n_eff_1 = None
-            if p2 is not None:
-                s2 = float(p2 @ jaccard @ p2)
-                i2 = float(np.clip(1.0 - s2, 0.0, 1.0))
-                n_eff_2 = _effective_sisters(s2)
-            else:
-                i2 = None
-                n_eff_2 = None
-            if p1 is not None and p2 is not None:
-                diff = p1 - p2
-                d_sis = float(np.clip(0.5 * (diff @ jaccard @ diff), 0.0, 1.0))
-            else:
-                d_sis = None
+        )
+        i_comb_opt, n_eff_comb_opt = _score_distribution(p_comb, jaccard)
+        i_comb = float(i_comb_opt)  # p_comb is always non-None
+        n_eff_comb = float(n_eff_comb_opt)
+        i1, n_eff_1 = _score_distribution(p1, jaccard)
+        i2, n_eff_2 = _score_distribution(p2, jaccard)
+        if p1 is None or p2 is None:
+            d_sis = None
+        elif jaccard is None:
+            d_sis = 0.0
+        else:
+            diff = p1 - p2
+            d_sis = float(np.clip(0.5 * (diff @ jaccard @ diff), 0.0, 1.0))
 
         r2_sis = _between_r2(d_sis, i1, i2, m1, m2)
 
@@ -452,52 +388,43 @@ def compute_sister_instability_from_npz(
     )
 
 
-def _row_n_eff(row: dict[str, Any], neff_key: str, instab_key: str) -> float:
-    val = row.get(neff_key)
-    if val is not None:
-        return float(val)
-    return _effective_sisters(1.0 - float(row.get(instab_key, 0.0)))
+def resolve_n_eff(n_eff: float | None, instab: float | None) -> float | None:
+    """Return effective disjoint sisters N_eff = 1/(1 - I), preferring direct value."""
+    if n_eff is not None:
+        return max(1.0, float(n_eff))
+    return None if instab is None else _effective_sisters(1.0 - float(instab))
 
 
-def _row_r2_sis(row: dict[str, Any]) -> float:
-    val = row.get("r2_sis")
-    if val is not None:
-        return float(val)
-    r2 = _between_r2(
-        float(row.get("d_sis", 0.0)),
-        float(row.get("instab_1", 0.0)),
-        float(row.get("instab_2", 0.0)),
-        1,
-        1,
-    )
-    return float(r2 or 0.0)
+def resolve_r2_sis(row: dict[str, Any]) -> float | None:
+    """Return between-group share R^2 in [0, 1], or None when total instability is 0."""
+    i1 = float(row.get("instab_1") or 0.0)
+    i2 = float(row.get("instab_2") or 0.0)
+    d = float(row.get("d_sis") or 0.0)
+    if max(i1, i2, d) <= 1e-12:
+        return None
+    direct = row.get("r2_sis")
+    if direct is not None:
+        return float(np.clip(float(direct), 0.0, 1.0))
+    return _between_r2(d, i1, i2, 1, 1)
 
 
 def format_tip_instability_tsv(tip_rows: Sequence[dict[str, Any]]) -> str:
     """Serialize all tip instability rows to a tab-separated string."""
     clean = lambda v: str(v).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    f6 = lambda v: f"{float(v):.6f}"
     lines = ["\t".join(_TSV_COLUMNS)]
     for row in tip_rows:
-        lines.append(
-            "\t".join(
-                (
-                    clean(row["taxon"]),
-                    f"{float(row['d_sis']):.6f}",
-                    f"{_row_r2_sis(row):.6f}",
-                    f"{_row_n_eff(row, 'n_eff_1', 'instab_1'):.6f}",
-                    f"{_row_n_eff(row, 'n_eff_2', 'instab_2'):.6f}",
-                    f"{_row_n_eff(row, 'n_eff_comb', 'combined_instability'):.6f}",
-                    f"{float(row['instab_1']):.6f}",
-                    f"{float(row['instab_2']):.6f}",
-                    f"{float(row['combined_instability']):.6f}",
-                    str(int(row["n_sisters_1"])),
-                    str(int(row["n_sisters_2"])),
-                    str(int(row["n_sisters_comb"])),
-                    f"{float(row['p_cherry_1']):.6f}",
-                    f"{float(row['p_cherry_2']):.6f}",
-                    clean(row["top_sister_1"]),
-                    clean(row["top_sister_2"]),
-                )
-            )
-        )
+        lines.append("\t".join((
+            clean(row["taxon"]),
+            f6(row["d_sis"]),
+            f6(resolve_r2_sis(row) or 0.0),
+            f6(resolve_n_eff(row.get("n_eff_1"), row.get("instab_1", 0.0))),
+            f6(resolve_n_eff(row.get("n_eff_2"), row.get("instab_2", 0.0))),
+            f6(resolve_n_eff(row.get("n_eff_comb"), row.get("combined_instability", 0.0))),
+            *(f6(row[k]) for k in ("instab_1", "instab_2", "combined_instability")),
+            *(str(int(row[k])) for k in ("n_sisters_1", "n_sisters_2", "n_sisters_comb")),
+            *(f6(row[k]) for k in ("p_cherry_1", "p_cherry_2")),
+            clean(row["top_sister_1"]),
+            clean(row["top_sister_2"]),
+        )))
     return "\n".join(lines) + "\n"

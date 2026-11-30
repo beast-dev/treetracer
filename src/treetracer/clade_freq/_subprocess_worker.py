@@ -163,6 +163,10 @@ def compute_clade_frequencies_worker_entry(
             )
             has_instability = bool(tip_rows)
 
+        _metric_fields = (
+            "clade_instability", "instab_1", "instab_2", "d_sis",
+            "r2_sis", "n_eff_comb", "n_eff_1", "n_eff_2",
+        )
         rows = []
         for position, column in enumerate(columns):
             split_key = selected_keys[position]
@@ -174,20 +178,10 @@ def compute_clade_frequencies_worker_entry(
                     "freq_1": float(frequencies_1[position]),
                     "freq_2": float(frequencies_2[position]),
                     "clade_size": len(split_key),
-                    "clade_instability": (
-                        metrics.clade_instability if metrics is not None else None
-                    ),
-                    "instab_1": metrics.instab_1 if metrics is not None else None,
-                    "instab_2": metrics.instab_2 if metrics is not None else None,
-                    "d_sis": (
-                        metrics.d_sis if metrics is not None else None
-                    ),
-                    "r2_sis": (
-                        metrics.r2_sis if metrics is not None else None
-                    ),
-                    "n_eff_comb": metrics.n_eff_comb if metrics is not None else None,
-                    "n_eff_1": metrics.n_eff_1 if metrics is not None else None,
-                    "n_eff_2": metrics.n_eff_2 if metrics is not None else None,
+                    **{
+                        k: (getattr(metrics, k) if metrics is not None else None)
+                        for k in _metric_fields
+                    },
                 }
             )
 

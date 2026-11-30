@@ -238,6 +238,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding-right: 16px;
+  scrollbar-gutter: stable;
 }
 
 .tt-tip-instability-table {

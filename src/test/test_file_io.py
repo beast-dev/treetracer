@@ -101,6 +101,29 @@ def test_no_translate_fallback_ignores_treeannotator_annotations(tmp_path):
     }
 
 
+def test_no_translate_fallback_normalizes_quoted_tip_values(tmp_path):
+    """Quoted tip labels without a Translate block keep raw keys and unquoted taxon values."""
+    trees_path = tmp_path / "quoted-notranslate.trees"
+    trees_path.write_text(
+        "#NEXUS\n"
+        "begin trees;\n"
+        "\ttree tree_1 = [&R] ('EB|A|2014-03-27':0.1,('EB|B|?|2014-03-28':0.2,'EB|C|2014-03-29':0.3):0.4);\n"
+        "End;\n",
+        encoding="utf-8",
+    )
+
+    db = TreeManagerPandas()
+    process_nexus_trees_streaming(
+        str(trees_path), db, file_source="quoted-notranslate.trees"
+    )
+
+    assert db.get_translate_map("quoted-notranslate.trees") == {
+        "'EB|A|2014-03-27'": "EB|A|2014-03-27",
+        "'EB|B|?|2014-03-28'": "EB|B|?|2014-03-28",
+        "'EB|C|2014-03-29'": "EB|C|2014-03-29",
+    }
+
+
 @pytest.mark.integration
 def test_byte_offset_read_matches_source_line(db_with_fixture, trees_path):
     """For a random tree row, the bytes at (offset, offset+length) in

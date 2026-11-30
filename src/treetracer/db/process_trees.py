@@ -244,11 +244,16 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
             else:
                 file_rooted_counts[None] += 1
 
-            # Fallback: if no Translate block, extract taxa from first tree
+            # Fallback: if no Translate block, extract taxa from first tree.
+            # Keep raw Newick tokens as keys (RapidTrees looks up verbatim
+            # leaf tokens) and strip outer NEXUS quotes on values so taxon
+            # names match files that declare a Translate block.
             if tree_count == 0 and not translate_map:
                 newick_str = newick_bytes.decode('utf-8', errors='replace').rstrip(';')
                 tips = _extract_tip_labels(newick_str)
-                translate_map = {name: name for name in sorted(tips)}
+                translate_map = {
+                    name: _strip_outer_quotes(name) for name in sorted(tips)
+                }
                 if hasattr(db_manager, 'set_source_preamble'):
                     db_manager.set_source_preamble(
                         file_source, preamble_bytes, translate_map

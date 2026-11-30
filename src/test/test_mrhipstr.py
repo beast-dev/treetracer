@@ -743,6 +743,65 @@ def test_serialize_mrhipstr_tree_uses_conditional_mean_heights_and_translate():
         >= {"posterior", "height_mean"}
         for node in reference_tree.internal_nodes()
     )
+
+
+def test_mrhipstr_does_not_triple_quote_quoted_no_translate_tokens():
+    """Quoted fallback tokens (e.g. 'EB|A|2014' -> 'EB|A|2014') emit single-quoted labels."""
+    from treetracer.consensus_tree.rooted_facts import (
+        count_selected_clades_from_rooted_facts,
+        decode_rooted_clade_catalog_from_rooted_facts,
+        source_summary_from_rooted_facts,
+    )
+    from treetracer.rf import rf_distance_with_rooted_facts_from_newick_iter
+
+    newicks = [
+        "(('EB|A|2014':1,'EB|B|?':1):2,'EB|C|2014':3);",
+        "(('EB|A|2014':2,'EB|B|?':2):1,'EB|C|2014':3);",
+    ]
+    tmap = {
+        "'EB|A|2014'": "EB|A|2014",
+        "'EB|B|?'": "EB|B|?",
+        "'EB|C|2014'": "EB|C|2014",
+    }
+    _, _, snapshot = rf_distance_with_rooted_facts_from_newick_iter(
+        ["t1", "t2"], iter(newicks), [tmap], [0, 0]
+    )
+    counts = count_selected_clades_from_rooted_facts(snapshot, [0, 1])
+    catalog = decode_rooted_clade_catalog_from_rooted_facts(snapshot, counts)
+    summary = source_summary_from_rooted_facts(
+        snapshot, [0, 1], catalog=catalog, snapshot_counts=counts
+    )
+    topology = compute_mrhipstr_topology(
+        catalog=catalog, snapshot_counts=counts, source_summary=summary
+    )
+    result = serialize_mrhipstr_tree(
+        topology=topology,
+        catalog=catalog,
+        snapshot_counts=counts,
+        source_summary=summary,
+        canonical_translate=tmap,
+        nexus_preamble=b"#NEXUS\nbegin trees;\n",
+    )
+    text = result.nexus_bytes.decode("utf-8")
+    assert "'''" not in text
+    assert "'EB|A|2014'[&height_mean=" in text
+    assert "'EB|B|?'[&height_mean=" in text
+    reference_tree = dendropy.Tree.get(data=text, schema="nexus", preserve_underscores=True)
+    assert {n.taxon.label for n in reference_tree.leaf_nodes()} == {
+        "EB|A|2014",
+        "EB|B|?",
+        "EB|C|2014",
+    }
+    # When nexus_preamble is omitted for an identity fallback map, don't emit a redundant Translate block.
+    no_preamble = serialize_mrhipstr_tree(
+        topology=topology,
+        catalog=catalog,
+        snapshot_counts=counts,
+        source_summary=summary,
+        canonical_translate=tmap,
+    ).nexus_bytes.decode("utf-8")
+    assert "Translate" not in no_preamble
+    assert "'''" not in no_preamble
     assert all(
         "height_mean" in {annotation.name for annotation in node.annotations}
         for node in reference_tree.leaf_nodes()

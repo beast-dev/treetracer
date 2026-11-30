@@ -3,19 +3,6 @@
  * Dash auto-serves every .css file under assets/ and injects it into
  * the app's <head>. */
 
-/* Selectable console output.
- *
- * The native pywebview shell disables text selection on the document body.
- * Override that only for the log content and its dynamically rendered spans,
- * so users can select and copy console messages without making the rest of
- * the application UI selectable. */
-#log-content,
-#log-content * {
-  -webkit-user-select: text !important;
-  user-select: text !important;
-  cursor: text;
-}
-
 /* Loaded-tree card filename.
  *
  * Collapsed: clamped to 2 lines so a stack of cards stays compact.
@@ -239,3 +226,200 @@
 [data-mantine-color-scheme="dark"] .rc-slider-track {
   background-color: #748ffc;
 }
+
+/* Tip Instability Table (Compare Consensus side-by-side workspace). */
+.tt-tip-instability-card {
+  display: flex;
+  flex-direction: column;
+  height: 450px;
+}
+
+.tt-tip-instability-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 16px;
+  scrollbar-gutter: stable;
+}
+
+.tt-tip-instability-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.tt-tip-instability-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.tt-tip-instability-table thead th {
+  background: var(--mantine-color-body);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.tt-tip-instability-table thead tr.tt-tip-thead-group th {
+  border-bottom: none;
+  padding-top: 2px;
+  padding-bottom: 1px;
+}
+
+.tt-tip-instability-table thead th.tt-tip-th-bottom {
+  vertical-align: bottom;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.tt-tip-instability-table thead th.tt-tip-th-ngroup {
+  text-align: center;
+  padding: 2px 12px 0 6px;
+}
+
+.tt-tip-ngroup-rule {
+  display: block;
+  width: 100%;
+  text-align: center;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  color: var(--mantine-color-dimmed);
+}
+
+.tt-tip-instability-table thead th.tt-tip-th-sub {
+  padding-top: 2px;
+  padding-bottom: 5px;
+  color: var(--mantine-color-dimmed);
+}
+
+.tt-tip-instability-table td {
+  padding: 4px;
+  font-size: 12px;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.tt-tip-col-dsis,
+.tt-tip-col-num,
+.tt-tip-col-comb,
+.tt-tip-col-r2 {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.tt-tip-col-dsis { width: 54px; }
+.tt-tip-col-num { width: 46px; }
+.tt-tip-col-comb { width: 58px; font-weight: 600; padding-right: 12px !important; }
+.tt-tip-col-r2 { width: 56px; white-space: nowrap; }
+.tt-tip-col-action { width: 28px; text-align: center; }
+
+.tt-tip-instability-table td.tt-tip-col-num { color: #495057; }
+.tt-r2-muted { color: var(--mantine-color-dimmed); }
+
+.tt-tip-taxon-text,
+.tt-tip-filter-banner-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tt-tip-taxon-text {
+  display: block;
+  font-family: monospace;
+  font-size: 11.5px;
+}
+
+.tt-dsis-pill {
+  display: inline-block;
+  min-width: 38px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+
+.tt-dsis-neutral { background: rgba(134, 142, 150, 0.14); color: var(--mantine-color-dimmed); }
+.tt-dsis-amber { background: rgba(245, 159, 0, 0.18); color: #b45309; }
+.tt-dsis-red { background: rgba(230, 57, 70, 0.16); color: #c92a2a; }
+
+.tt-tip-row-selected {
+  background: rgba(230, 57, 70, 0.10) !important;
+  box-shadow: inset 3px 0 0 #e63946;
+}
+
+.tt-tip-instability-footer {
+  border-top: 1px solid var(--mantine-color-default-border);
+  padding-top: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.tt-tip-instability-empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 16px;
+  gap: 8px;
+}
+
+.tt-tip-filter-banner {
+  display: inline-flex;
+  max-width: 100%;
+  padding: 3px 10px;
+  margin-bottom: 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(230, 57, 70, 0.35);
+  background: rgba(230, 57, 70, 0.10);
+  color: #c92a2a;
+}
+
+/* Sticky tanglegram header + centered horizontal overlay-toggle pill bar. */
+.tt-tanglegram-sticky-header {
+  position: sticky;
+  top: calc(var(--app-shell-header-offset, 60px) + 42px);
+  z-index: 1;
+  background: var(--mantine-color-body);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  padding: 6px 0 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.tt-tanglegram-title {
+  text-align: center;
+  font-size: 18px;
+  min-height: 26px;
+}
+
+.tt-tanglegram-toolbar {
+  padding: 5px 16px;
+  border-radius: 999px;
+  background: #f8f9fa;
+  border: 1px solid var(--mantine-color-default-border);
+}
+
+.tt-tanglegram-toolbar .mantine-Switch-root[data-disabled] .mantine-Switch-label,
+.tt-tanglegram-toolbar .mantine-Switch-input:disabled ~ .mantine-Switch-labelWrapper .mantine-Switch-label {
+  color: var(--mantine-color-dimmed);
+  opacity: 0.55;
+}
+
+[data-mantine-color-scheme="dark"] .tt-dsis-neutral { background: rgba(134, 142, 150, 0.22); color: #adb5bd; }
+[data-mantine-color-scheme="dark"] .tt-dsis-amber { background: rgba(250, 176, 5, 0.22); color: #ffd43b; }
+[data-mantine-color-scheme="dark"] .tt-dsis-red { background: rgba(255, 107, 107, 0.24); color: #ff8787; }
+[data-mantine-color-scheme="dark"] .tt-tip-row-selected { background: rgba(255, 107, 107, 0.16) !important; box-shadow: inset 3px 0 0 #ff6b6b; }
+[data-mantine-color-scheme="dark"] .tt-tip-filter-banner { border-color: rgba(255, 107, 107, 0.45); background: rgba(255, 107, 107, 0.16); color: #ffa8a8; }
+[data-mantine-color-scheme="dark"] .tt-tanglegram-toolbar { background: rgba(255, 255, 255, 0.04); }
+[data-mantine-color-scheme="dark"] .tt-tip-instability-table td.tt-tip-col-num { color: #adb5bd; }

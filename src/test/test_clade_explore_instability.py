@@ -573,6 +573,19 @@ def test_tip_table_search_sort_pagination_unrooted_and_tsv(monkeypatch, tmp_path
     assert len(out_file.read_text(encoding="utf-8").strip().splitlines()) == 61
     assert notif.color == "green"
 
+    # OS-illegal characters (e.g. Windows ':', '\', '*', '?') in renamed labels are sanitized.
+    state.store_clade_frequency_result(
+        "k-win",
+        {
+            "has_instability": True,
+            "tip_rows": tip_rows[:2],
+            "label_1": "Run 1: early/late",
+            "label_2": 'G2\\*?"<>|',
+        },
+    )
+    export_cb(2, "k-win")
+    assert seen_default[-1] == "Run_1_early_late_vs_G2_tip_instability.tsv"
+
     # Cancelled dialog returns no_update.
     monkeypatch.setattr(clade_explore, "_save_file_dialog", lambda **_kwargs: None)
     assert export_cb(2, "k-60") is no_update

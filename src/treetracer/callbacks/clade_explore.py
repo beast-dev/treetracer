@@ -8,6 +8,7 @@ two-consensus-tree Compare workflow, and the scatter / tanglegram rendering.
 """
 
 import functools
+import re
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -2060,8 +2061,11 @@ def register_clade_explore_callbacks():
         tip_rows = cached.get("tip_rows") or []
         if not tip_rows:
             return no_update
-        label_1 = str(cached.get("label_1", "G1")).replace("/", "_").replace(" ", "_")
-        label_2 = str(cached.get("label_2", "G2")).replace("/", "_").replace(" ", "_")
+        safe = lambda raw, fallback: (
+            re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", str(raw)).strip("_.") or fallback
+        )
+        label_1 = safe(cached.get("label_1", "G1"), "G1")
+        label_2 = safe(cached.get("label_2", "G2"), "G2")
         path = _save_file_dialog(
             default_filename=f"{label_1}_vs_{label_2}_tip_instability.tsv"
         )

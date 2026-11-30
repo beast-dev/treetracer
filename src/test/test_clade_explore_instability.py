@@ -366,7 +366,7 @@ def test_range_sliders_layout_and_dynamic_size_bounds():
     assert size_slider.min == 2
     assert size_slider.max == 50
     assert size_slider.minRange == 0
-    assert list(size_slider.value) == [5, 50]
+    assert list(size_slider.value) == [2, 50]
     assert isinstance(instab_slider, dmc.RangeSlider)
     assert instab_slider.min == 0.0
     assert instab_slider.max == 1.0

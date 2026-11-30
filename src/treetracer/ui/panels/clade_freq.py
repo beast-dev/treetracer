@@ -74,7 +74,7 @@ def _add_clade_freq_panel():
                                         max=50,
                                         step=1,
                                         minRange=0,
-                                        value=[5, 50],
+                                        value=[2, 50],
                                         w=260,
                                         size="md",
                                         thumbFromLabel="Minimum clade size",

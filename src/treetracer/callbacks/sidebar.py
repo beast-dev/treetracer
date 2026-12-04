@@ -69,6 +69,7 @@ def register_sidebar_callbacks():
         errors = []
         taxa_warnings = []
         limit_skips = []
+        rooting_defaulted_files = []
 
         for file_path in file_paths:
             filename = os.path.basename(file_path)
@@ -121,6 +122,8 @@ def register_sidebar_callbacks():
                     "is_rooted": summary["is_rooted"],
                 }
                 loaded_count += 1
+                if result.get("rooting_defaulted"):
+                    rooting_defaulted_files.append(filename)
                 rooting_label = (
                     "ROOTED" if summary["is_rooted"] else "UNROOTED"
                 )
@@ -175,12 +178,20 @@ def register_sidebar_callbacks():
         if taxa_warnings:
             msg_parts.append("taxa mismatch detected")
             add_log(f"Taxa mismatch: {', '.join(taxa_warnings)}", "WARNING")
+        if rooting_defaulted_files:
+            msg_parts.append("defaulted to unrooted")
 
         color = "green"
-        if taxa_warnings or errors or limit_skips:
+        if taxa_warnings or errors or limit_skips or rooting_defaulted_files:
             color = "yellow"
 
         notification_message = f"Successfully loaded {loaded_count} .trees file(s)."
+        if rooting_defaulted_files:
+            names = ", ".join(rooting_defaulted_files)
+            notification_message += (
+                f" No [&R] or [&U] rooting flag found in {names}; "
+                "loaded as unrooted. Add [&R] to tree lines if these trees are rooted."
+            )
         if limit_skips:
             notification_message += (
                 f" Maximum loaded tree files: {MAX_TREE_FILES}."
@@ -190,7 +201,7 @@ def register_sidebar_callbacks():
             message=notification_message,
             color=color,
             action="show",
-            autoClose=4000,
+            autoClose=8000 if rooting_defaulted_files else 4000,
             id=notif_id(),
         )
         return stored_summaries, "", {"display": "none"}, no_update, notification, False

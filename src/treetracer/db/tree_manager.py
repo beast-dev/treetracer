@@ -42,6 +42,7 @@ class TreeManagerPandas:
         # ``[&R]`` / ``[&U]`` NEXUS flags. Defaults to True for files
         # with no flag (BEAST convention; preserves pre-feature behaviour).
         self._source_rooted = {}      # file_source -> bool
+        self._source_rooting_defaulted = {}  # file_source -> bool (no [&R]/[&U] flag found)
 
     # ------------------------------------------------------------------
     # Source file registration & newick I/O
@@ -256,18 +257,17 @@ class TreeManagerPandas:
         """Get the stored Translate mapping for a file source."""
         return self._source_translate.get(file_source)
 
-    def set_source_rooted(self, file_source: str, rooted: bool) -> None:
+    def set_source_rooted(self, file_source: str, rooted: bool,
+                          defaulted: bool = False) -> None:
         """Record the rooting convention for a loaded file.
 
         Detected at parse time by ``process_nexus_trees_streaming``
         based on the ``[&R]`` / ``[&U]`` NEXUS flags on the tree lines.
-        Used downstream to:
-            * pick ``rapidtrees(rooted=...)`` mode for RF computation,
-            * validate that an RF compute doesn't mix rooting conventions
-              across multiple selected files,
-            * decide whether to midpoint-root the consensus tree before display.
+        ``defaulted=True`` marks files that lacked any rooting flag and
+        fell back to unrooted so the UI can prompt the user to add ``[&R]``.
         """
         self._source_rooted[file_source] = bool(rooted)
+        self._source_rooting_defaulted[file_source] = bool(defaulted)
 
     def get_source_rooted(self, file_source: str) -> Optional[bool]:
         """Return the file's rooting convention, or ``None`` if the
@@ -275,6 +275,10 @@ class TreeManagerPandas:
         feature). Callers should default to ``True`` when ``None`` —
         preserves pre-unrooted-RF behaviour for rooting-less files."""
         return self._source_rooted.get(file_source)
+
+    def is_source_rooting_defaulted(self, file_source: str) -> bool:
+        """Return True if *file_source* had no ``[&R]``/``[&U]`` flags."""
+        return bool(self._source_rooting_defaulted.get(file_source, False))
 
     # ------------------------------------------------------------------
     # Downsample
@@ -340,6 +344,7 @@ class TreeManagerPandas:
             self._source_preambles.pop(file_source, None)
             self._source_translate.pop(file_source, None)
             self._source_rooted.pop(file_source, None)
+            self._source_rooting_defaulted.pop(file_source, None)
         else:
             self._trees = self._trees.iloc[0:0]
             self._current_max_id = 0
@@ -350,6 +355,7 @@ class TreeManagerPandas:
             self._source_preambles.clear()
             self._source_translate.clear()
             self._source_rooted.clear()
+            self._source_rooting_defaulted.clear()
 
     def __del__(self):
         """Close all open file handles on garbage collection."""

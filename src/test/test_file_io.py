@@ -184,3 +184,131 @@ def test_preamble_captured(db_with_fixture):
     assert b"#NEXUS" in preamble
     assert b"Translate" in preamble or b"translate" in preamble
     assert b"tree " not in preamble
+
+
+def test_plain_newick_streaming_defaults_unrooted_and_roundtrips(tmp_path):
+    """Plain Newick lines without [&R]/[&U] load as unrooted with defaulted=True."""
+    trees_path = tmp_path / "plain.trees"
+    trees_path.write_bytes(
+        b"\xef\xbb\xbf"
+        b"((A:0.1,B:0.2):0.3,(C:0.4,D:0.5):0.6);\r\n"
+        b"\r\n"
+        b"  ((A:0.2,C:0.1):0.4,(B:0.3,D:0.5):0.6);\n"
+    )
+
+    db = TreeManagerPandas()
+    count = process_nexus_trees_streaming(
+        str(trees_path), db, file_source="plain.trees"
+    )
+
+    assert count == 2
+    assert db.get_source_rooted("plain.trees") is False
+    assert db.is_source_rooting_defaulted("plain.trees") is True
+    assert db._source_preambles.get("plain.trees") == b""
+    assert db.get_translate_map("plain.trees") == {
+        "A": "A", "B": "B", "C": "C", "D": "D",
+    }
+
+    trees = db.get_trees({"file_source": "plain.trees"})
+    assert [t["name"] for t in trees] == ["plain/tree_1", "plain/tree_2"]
+    assert trees[0]["newick"] == "((A:0.1,B:0.2):0.3,(C:0.4,D:0.5):0.6);"
+    assert trees[1]["newick"] == "((A:0.2,C:0.1):0.4,(B:0.3,D:0.5):0.6);"
+
+
+def test_plain_newick_respects_leading_rooting_flags(tmp_path):
+    """Leading [&R] / [&U] on plain Newick lines sets rooting without defaulting."""
+    rooted_path = tmp_path / "rooted_nwk.trees"
+    rooted_path.write_text(
+        "[&R] ((A:0.1,B:0.2):0.3,(C:0.4,D:0.5):0.6);\n"
+        "[&R] ((A:0.2,C:0.1):0.4,(B:0.3,D:0.5):0.6);\n",
+        encoding="utf-8",
+    )
+    unrooted_path = tmp_path / "unrooted_nwk.trees"
+    unrooted_path.write_text(
+        "[&U] ((A:0.1,B:0.2):0.3,(C:0.4,D:0.5):0.6);\n",
+        encoding="utf-8",
+    )
+
+    db = TreeManagerPandas()
+    assert process_nexus_trees_streaming(str(rooted_path), db, "rooted_nwk.trees") == 2
+    assert db.get_source_rooted("rooted_nwk.trees") is True
+    assert db.is_source_rooting_defaulted("rooted_nwk.trees") is False
+
+    assert process_nexus_trees_streaming(str(unrooted_path), db, "unrooted_nwk.trees") == 1
+    assert db.get_source_rooted("unrooted_nwk.trees") is False
+    assert db.is_source_rooting_defaulted("unrooted_nwk.trees") is False
+
+
+def test_load_nexus_file_fails_cleanly_on_zero_trees(tmp_path):
+    """A file with no NEXUS or Newick trees returns success=False and leaves no stale source."""
+    from treetracer.db.tree_service import TreeService
+
+    empty_path = tmp_path / "empty.trees"
+    empty_path.write_text("#NEXUS\nBegin taxa;\nEnd;\n", encoding="utf-8")
+
+    svc = TreeService.__new__(TreeService)
+    svc.db_manager = TreeManagerPandas()
+    res = svc.load_nexus_file(str(empty_path), file_source="empty.trees")
+
+    assert res["success"] is False
+    assert res["trees_loaded"] == 0
+    assert "empty.trees" not in svc.db_manager._source_files
+
+
+def test_plain_newick_nexus_wrapping_and_midpoint_rooting():
+    """Plain Newick lines wrap cleanly into valid NEXUS lines for export and MCC."""
+    from treetracer.callbacks.treespace import _rewrite_tree_line
+    from treetracer.consensus_tree._canonical_remap import _ensure_nexus_tree_line
+    from treetracer.consensus_tree._subprocess_worker import _midpoint_root_tree_line
+
+    raw = "(A:0.1,(B:0.1,(C:0.1,D:1.0):0.1):0.1);\n"
+    wrapped = _ensure_nexus_tree_line(raw, "plain/tree_1")
+    assert wrapped == "tree tree_1 = (A:0.1,(B:0.1,(C:0.1,D:1.0):0.1):0.1);\n"
+    # Existing NEXUS lines pass through untouched.
+    assert _ensure_nexus_tree_line(wrapped, "ignored") == wrapped
+
+    rooted = _midpoint_root_tree_line(wrapped)
+    assert rooted.startswith("tree tree_1 = [&R] ")
+
+    rewritten = _rewrite_tree_line(raw, "run1_tree_1", {})
+    assert rewritten == "tree run1_tree_1 = (A:0.1,(B:0.1,(C:0.1,D:1.0):0.1):0.1);\n"
+
+
+def test_sidebar_notifies_to_add_rooted_flag_on_defaulted_file(tmp_path, monkeypatch):
+    """Loading a flag-less plain Newick file surfaces a yellow notification mentioning [&R]."""
+    from dash import Dash
+    import dash_mantine_components as dmc
+    from treetracer.callbacks import sidebar
+    from treetracer.db.tree_service import TreeService
+
+    plain_path = tmp_path / "plain_no_flag.trees"
+    plain_path.write_text(
+        "((A:0.1,B:0.2):0.3,(C:0.4,D:0.5):0.6);\n",
+        encoding="utf-8",
+    )
+
+    svc = TreeService.__new__(TreeService)
+    svc.db_manager = TreeManagerPandas()
+
+    captured = {}
+
+    def fake_callback(*args, **kwargs):
+        def decorator(fn):
+            captured[fn.__name__] = fn
+            return fn
+        return decorator
+
+    monkeypatch.setattr(sidebar, "callback", fake_callback)
+    monkeypatch.setattr(sidebar, "clientside_callback", lambda *a, **kw: None)
+    monkeypatch.setattr(sidebar, "_open_file_dialog", lambda: [str(plain_path)])
+    monkeypatch.setattr(sidebar, "get_tree_service", lambda: svc)
+
+    sidebar.register_sidebar_callbacks()
+    summaries, _, _, _, notif, overlay = captured["handle_trees_load"](1, {})
+
+    assert overlay is False
+    assert summaries["plain_no_flag.trees"]["is_rooted"] is False
+    assert isinstance(notif, dmc.Notification)
+    assert notif.color == "yellow"
+    assert "[&R]" in notif.message
+    assert "unrooted" in notif.message.lower()

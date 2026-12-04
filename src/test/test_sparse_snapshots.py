@@ -202,3 +202,42 @@ def test_rf_worker_writes_only_sparse_unrooted_snapshot(tmp_path):
         assert "presence" not in persisted.files
         assert "bipartition_bits" not in persisted.files
         assert "leaf_names" not in persisted.files
+
+
+def test_rf_worker_retains_uint32_when_distances_exceed_uint16(tmp_path, monkeypatch):
+    """RF distances > 65,535 (>32k taxa) must be saved as uint32 without wrapping."""
+    import treetracer.rf.rf as rf_mod
+
+    _, _, sample_sparse = rf_distance_with_sparse_snapshots_from_newick_iter(
+        list(NAMES), iter(TREES), [{}], [0] * len(TREES), rooted=False,
+    )
+    large_rf = np.array(
+        [[0, 182778, 70000], [182778, 0, 150000], [70000, 150000, 0]],
+        dtype=np.uint32,
+    )
+    monkeypatch.setattr(
+        rf_mod,
+        "rf_distance_with_sparse_snapshots_from_newick_iter",
+        lambda *a, **kw: (list(NAMES), large_rf, sample_sparse),
+    )
+
+    matrix_path = tmp_path / "RF_LARGE.npy"
+    compute_rf(list(NAMES), list(TREES), [{}], [0] * len(TREES), str(matrix_path), is_rooted=False)
+
+    saved = np.load(matrix_path)
+    assert saved.dtype == np.uint32
+    np.testing.assert_array_equal(saved, large_rf)
+
+
+def test_decode_buffer_avoids_copy_for_immutable_bytes_but_copies_bytearray():
+    from treetracer.rf.sparse_snapshots import _decode_buffer
+
+    raw_bytes = bytes([1, 2, 3, 4])
+    view = _decode_buffer(raw_bytes, key="k", dtype=np.dtype(np.uint8), shape=(2, 2))
+    assert view.flags.writeable is False
+    assert np.shares_memory(view, np.frombuffer(raw_bytes, dtype=np.uint8))
+
+    raw_mut = bytearray([1, 2, 3, 4])
+    copied = _decode_buffer(raw_mut, key="k", dtype=np.dtype(np.uint8), shape=(2, 2))
+    raw_mut[0] = 99
+    assert int(copied[0, 0]) == 1

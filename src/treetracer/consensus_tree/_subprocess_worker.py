@@ -192,6 +192,7 @@ def compute_consensus_tree_worker_entry(
     )
     from ._canonical_remap import (
         _build_canonical_remaps,
+        _ensure_nexus_tree_line,
         _substitute_newick_labels,
     )
 
@@ -427,6 +428,8 @@ def compute_consensus_tree_worker_entry(
         line = handle.read(
             int(consensus_tree_record["line_length"])
         ).decode("utf-8")
+
+    line = _ensure_nexus_tree_line(line, consensus_tree_record["name"])
 
     if not is_rooted:
         line = _midpoint_root_tree_line(line)

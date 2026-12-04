@@ -32,15 +32,18 @@ def _sanitize_tree_name_token(text):
 
 
 def _rewrite_tree_line(line, new_name, label_remap):
-    """Take a raw NEXUS ``tree <name> = <newick>;`` line and emit it with
-    the name replaced and any integer labels remapped via ``label_remap``
-    (source int → canonical int). Pass an empty dict to leave labels alone.
+    """Take a raw NEXUS ``tree <name> = <newick>;`` (or bare Newick) line and
+    emit a NEXUS tree line with the name replaced and any integer labels
+    remapped via ``label_remap`` (source int → canonical int).
     """
-    renamed = _TREE_NAME_RE.sub(
-        lambda m: f'{m.group(1)}{new_name}',
-        line,
-        count=1,
-    )
+    if _TREE_NAME_RE.match(line):
+        renamed = _TREE_NAME_RE.sub(
+            lambda m: f'{m.group(1)}{new_name}',
+            line,
+            count=1,
+        )
+    else:
+        renamed = f'tree {new_name} = {line.lstrip()}'
     return _substitute_newick_labels(renamed, label_remap)
 
 

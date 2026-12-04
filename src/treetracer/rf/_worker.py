@@ -32,7 +32,7 @@ def compute_rf(names, newicks, translate_maps, map_indices, save_path,
 
     Two files are written:
 
-    - ``save_path``:                        uint16 ``.npy`` n×n RF matrix.
+    - ``save_path``:                        uint16 (or uint32 when >65,535) ``.npy`` n×n RF matrix.
     - ``<save_path stem>_snapshots.npz``: versioned rooted-facts arrays or a
       versioned generic CSR snapshot, including a bit-packed clade catalog.
 
@@ -114,10 +114,13 @@ def compute_rf(names, newicks, translate_maps, map_indices, save_path,
         f"rooted_facts={'yes' if rooted_facts is not None else 'no'}, "
         f"sparse_snapshot={sparse_snapshot_source}"
     )
-    # rf_matrix is uint32 from Rust; downcast to uint16 for disk storage
-    # (RF distances are bounded by 2*(n_taxa-3), trivially fits).
-    wlog(f"compute_rf: saving uint16 distmat to {save_path!r}")
-    np.save(save_path, rf_matrix.astype(np.uint16))
+    # rf_matrix is uint32 from Rust; downcast to uint16 when distances fit
+    # (saves half the disk/RAM on <=32k-taxon sets) and keep uint32 above 65,535.
+    distmat_dtype = (
+        np.uint32 if (rf_matrix.size and int(rf_matrix.max()) > 65535) else np.uint16
+    )
+    wlog(f"compute_rf: saving {distmat_dtype.__name__} distmat to {save_path!r}")
+    np.save(save_path, rf_matrix.astype(distmat_dtype, copy=False))
 
     # Save only the compact snapshot alongside the RF matrix. Rooted facts
     # already contain fixed-width sparse clade rows; all other inputs use CSR.

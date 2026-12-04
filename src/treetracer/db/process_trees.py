@@ -130,6 +130,22 @@ def _extract_tip_labels(newick: str) -> set:
     return {label for label in matches if label}
 
 
+def _is_plain_newick_line(stripped: bytes) -> bool:
+    """Return True if *stripped* starts with '(' or '[...]' block(s) before '('."""
+    if not stripped:
+        return False
+    i = 0
+    n = len(stripped)
+    while i < n and stripped[i] == ord('['):
+        end = stripped.find(b']', i + 1)
+        if end < 0:
+            return False
+        i = end + 1
+        while i < n and stripped[i] in b' \t':
+            i += 1
+    return i < n and stripped[i] == ord('(')
+
+
 def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
                                   batch_size: int = 200, transaction_size: int = 1000) -> int:
     """Stream a nexus file, storing newick byte offsets instead of strings.
@@ -173,7 +189,11 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
     #      output where the topology is treated as unrooted.)
     file_rooted_counts = {True: 0, False: 0, None: 0}
     preamble_captured = False
+    preamble_chunks = []
     preamble_bytes = b''
+    translate_map = {}
+    is_plain_newick = False
+    saw_nonempty_preamble = False
 
     start_time = time.time()
     base_filename = os.path.splitext(file_source)[0]
@@ -190,48 +210,73 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
                 break
             byte_pos += len(raw_line)
 
-            stripped = raw_line.strip()
-            if not stripped.lower().startswith(b'tree '):
-                # Accumulate preamble lines until first tree line
-                if not preamble_captured:
-                    preamble_bytes += raw_line
-                continue
+            lstripped = raw_line.lstrip()
+            if line_start == 0 and lstripped.startswith(b'\xef\xbb\xbf'):
+                lstripped = lstripped[3:]
+            stripped = lstripped.rstrip()
 
-            # First tree line: capture preamble
             if not preamble_captured:
-                preamble_captured = True
-                preamble_text = preamble_bytes.decode('utf-8', errors='replace')
-                translate_map = _parse_translate_block(preamble_text)
-                if hasattr(db_manager, 'set_source_preamble'):
-                    db_manager.set_source_preamble(
-                        file_source, preamble_bytes, translate_map
-                    )
-                add_log(f"Captured preamble ({len(preamble_bytes)} bytes, "
-                      f"{len(translate_map)} taxa in Translate)")
+                if stripped[:5].lower() == b'tree ':
+                    preamble_captured = True
+                    preamble_bytes = b''.join(preamble_chunks)
+                    preamble_chunks.clear()
+                    preamble_text = preamble_bytes.decode('utf-8', errors='replace')
+                    translate_map = _parse_translate_block(preamble_text)
+                    if hasattr(db_manager, 'set_source_preamble'):
+                        db_manager.set_source_preamble(
+                            file_source, preamble_bytes, translate_map
+                        )
+                    add_log(f"Captured preamble ({len(preamble_bytes)} bytes, "
+                          f"{len(translate_map)} taxa in Translate)")
+                elif not saw_nonempty_preamble and _is_plain_newick_line(stripped):
+                    is_plain_newick = True
+                    preamble_captured = True
+                    preamble_chunks.clear()
+                    preamble_bytes = b''
+                    translate_map = {}
+                    if hasattr(db_manager, 'set_source_preamble'):
+                        db_manager.set_source_preamble(file_source, b'', {})
+                    add_log(f"Detected plain Newick format for {file_source!r}")
+                else:
+                    if stripped:
+                        saw_nonempty_preamble = True
+                    preamble_chunks.append(raw_line)
+                    continue
 
-            eq_pos = stripped.find(b' = ')
-            if eq_pos <= 0:
-                continue
-
-            # Decode only the small left part for metadata parsing
-            left_part = stripped[5:eq_pos].decode('utf-8', errors='replace')
-            tree_name, metadata_dict = parse_tree_line_metadata(left_part)
-            if not tree_name:
+            if is_plain_newick:
+                if not _is_plain_newick_line(stripped):
+                    continue
                 tree_name = f"tree_{tree_count + 1}"
+                metadata_dict = {}
+                newick_start_in_stripped = 0
+                newick_bytes = stripped
+                newick_length = len(newick_bytes)
+            else:
+                if stripped[:5].lower() != b'tree ':
+                    continue
 
-            # Calculate newick byte offset and length in the original file
-            newick_start_in_stripped = eq_pos + 3
-            newick_bytes = stripped[newick_start_in_stripped:]
-            newick_length = len(newick_bytes)
+                eq_pos = stripped.find(b' = ')
+                if eq_pos <= 0:
+                    continue
+
+                # Decode only the small left part for metadata parsing
+                left_part = stripped[5:eq_pos].decode('utf-8', errors='replace')
+                tree_name, metadata_dict = parse_tree_line_metadata(left_part)
+                if not tree_name:
+                    tree_name = f"tree_{tree_count + 1}"
+
+                # Calculate newick byte offset and length in the original file
+                newick_start_in_stripped = eq_pos + 3
+                newick_bytes = stripped[newick_start_in_stripped:]
+                newick_length = len(newick_bytes)
 
             # Detect rooting from the newick's leading bytes. BEAST and
             # MrBayes/RevBayes both place ``[&R]`` / ``[&U]`` immediately
-            # after the ``=``. The metadata in ``parse_tree_line_metadata``
-            # above only catches flags on the LEFT side of ``=`` (rare).
-            _peek = newick_bytes.lstrip()
-            if _peek.startswith(b'[&R]'):
+            # after the ``=`` (or at the start of a plain Newick line).
+            _peek = newick_bytes.lstrip()[:4].upper()
+            if _peek == b'[&R]':
                 tree_rooted = True
-            elif _peek.startswith(b'[&U]'):
+            elif _peek == b'[&U]':
                 tree_rooted = False
             else:
                 # Fall back to whatever (if anything) the left-side
@@ -260,7 +305,7 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
                     )
                 add_log(f"No Translate block; extracted {len(translate_map)} taxa from first tree")
 
-            leading_ws = len(raw_line) - len(raw_line.lstrip())
+            leading_ws = len(raw_line) - len(lstripped)
             newick_offset = line_start + leading_ws + newick_start_in_stripped
 
             # Full tree line offset and length (for verbatim export)
@@ -316,11 +361,15 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
     total_time = time.time() - start_time
     add_log(f"Streaming complete: {total_inserted} trees in {total_time:.2f}s")
 
+    if total_inserted == 0:
+        return 0
+
     # Finalise the file's rooting convention. See ``file_rooted_counts``
     # initialisation above for the decision table.
     n_rooted = file_rooted_counts[True]
     n_unrooted = file_rooted_counts[False]
     n_unknown = file_rooted_counts[None]
+    rooting_defaulted = False
     if n_rooted and n_unrooted:
         # Within-file inconsistency. Pick rooted (BEAST convention)
         # but flag loudly so the user can investigate.
@@ -336,18 +385,17 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
         # Any explicit [&U] → unrooted.
         file_rooted = False
     else:
-        # No tree had any flag at all. NEXUS standard says "default to
-        # unrooted"; BEAST writes [&R] when it means rooted, so a
-        # flag-less file is more likely an unrooted RevBayes /
-        # empirical-tree-sampling output.
+        # No tree had any flag at all. Default to unrooted and signal
+        # callers to notify the user to add [&R] if trees are rooted.
         add_log(
             f"WARNING: {file_source!r} has no [&R] or [&U] flag on any tree. "
-            "Treating as UNROOTED per NEXUS default. Add `[&R]` to the tree "
+            "Treating as UNROOTED. Add `[&R]` to the tree "
             "lines if these trees are meant to be rooted.", "WARNING",
         )
         file_rooted = False
+        rooting_defaulted = True
     if hasattr(db_manager, 'set_source_rooted'):
-        db_manager.set_source_rooted(file_source, file_rooted)
+        db_manager.set_source_rooted(file_source, file_rooted, defaulted=rooting_defaulted)
     add_log(
         f"Detected rooting for {file_source!r}: "
         f"{'rooted' if file_rooted else 'unrooted'} "

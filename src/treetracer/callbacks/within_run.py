@@ -764,17 +764,21 @@ def register_within_run_callbacks():
         if not path:
             return no_update
 
+        from ..consensus_tree._canonical_remap import _ensure_nexus_tree_line
         preamble = tree_service.db_manager._source_preambles.get(file_source)
         try:
             with open(path, "wb") as out:
-                if preamble:
-                    out.write(preamble)
+                out.write(preamble or b"#NEXUS\n\nbegin trees;\n")
                 for _, row in matched.iterrows():
                     line = tree_service.db_manager._read_newick(
                         row["file_source"], int(row["line_offset"]), int(row["line_length"])
                     )
-                    out.write(line.encode("utf-8") if isinstance(line, str) else line)
-                    out.write(b"\n")
+                    if isinstance(line, bytes):
+                        line = line.decode("utf-8")
+                    line = _ensure_nexus_tree_line(line, row["name"])
+                    out.write(line.encode("utf-8"))
+                    if not line.endswith("\n"):
+                        out.write(b"\n")
                 out.write(b"End;\n")
         except Exception as e:
             return dmc.Notification(title="Export Error", message=str(e),

@@ -124,7 +124,8 @@ def _decode_buffer(
             f"expected {expected_bytes} for shape {shape}"
         )
     result = np.frombuffer(value, dtype=dtype).reshape(shape)
-    if copy:
+    # Python bytes are immutable, so a read-only view avoids duplicating multi-GB clade buffers.
+    if copy and not isinstance(value, bytes):
         result = result.copy()
     result.setflags(write=False)
     return result

@@ -21,6 +21,7 @@ from .. import state
 from ..rf.sparse_snapshots import SparseSnapshot, count_sparse_columns
 from ._canonical_remap import (
     _build_canonical_remaps,
+    _ensure_nexus_tree_line,
     _substitute_newick_labels,
 )
 
@@ -311,6 +312,7 @@ def compute_consensus_tree_for_selection(matched_rows, db_manager, source_distma
     )
     if isinstance(line, bytes):
         line = line.decode("utf-8")
+    line = _ensure_nexus_tree_line(line, consensus_tree_row["name"])
     line = _substitute_newick_labels(line, remaps.get(consensus_tree_row["file_source"], {}))
     line = _inject_tree_annotation(
         line,

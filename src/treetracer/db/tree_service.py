@@ -63,6 +63,14 @@ class TreeService:
             total_time = time.time() - start_time
             from ..logger import add_log
             add_log(f"Total loading time: {total_time:.2f}s")
+
+            if inserted_count == 0:
+                self.db_manager.clear_trees(file_source=file_source)
+                return {
+                    'success': False,
+                    'error': 'No trees found in file (expected NEXUS or Newick format)',
+                    'trees_loaded': 0,
+                }
             
             stats = self.db_manager.get_database_stats()
             
@@ -70,7 +78,8 @@ class TreeService:
                 'success': True,
                 'trees_loaded': inserted_count,
                 'file_source': file_source,
-                'database_stats': stats
+                'database_stats': stats,
+                'rooting_defaulted': self.db_manager.is_source_rooting_defaulted(file_source),
             }
             
         except Exception as e:

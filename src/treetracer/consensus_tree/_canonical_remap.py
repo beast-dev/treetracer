@@ -23,6 +23,19 @@ _NEWICK_LABEL_RE = re.compile(r'(?<=[(,])(\d+)')
 # to mask these out of the substitution pass so any digits or commas
 # inside them aren't treated as labels.
 _METADATA_BLOCK_RE = re.compile(r'\[[^\]]*\]')
+_NEXUS_TREE_PREFIX_RE = re.compile(r'^\s*tree\s+', re.IGNORECASE)
+
+
+def _ensure_nexus_tree_line(line: str, tree_name: str) -> str:
+    """Wrap a bare Newick line as ``tree <name> = <newick>`` for NEXUS output.
+
+    Existing NEXUS ``tree ... = ...`` lines pass through unchanged.
+    """
+    if _NEXUS_TREE_PREFIX_RE.match(line):
+        return line
+    short_name = str(tree_name).rsplit("/", 1)[-1].strip() or "tree_1"
+    safe_name = re.sub(r'[^A-Za-z0-9_.]', '_', short_name)
+    return f"tree {safe_name} = {line.lstrip()}"
 
 
 def _substitute_newick_labels(newick, mapping):

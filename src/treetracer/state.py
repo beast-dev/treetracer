@@ -158,7 +158,7 @@ def load_distmat(name):
     """Load a matrix from disk.
 
     Returns:
-        (names, np.ndarray[uint16]) — tree names and n×n matrix.
+        (names, np.ndarray[uint16 | uint32]) — tree names and n×n matrix.
 
     Raises:
         KeyError: if *name* is not in the index.

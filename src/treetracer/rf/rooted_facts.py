@@ -95,21 +95,18 @@ def _catalog_from_packed_clades(
     lowest_bit = np.argmax(byte_bits, axis=1).astype(np.uint32)
 
     w_lo_raw, w_hi_raw = zobrist_weights(n_taxa)
-    padded_bits = 8 * n_bytes
-    w_lo = np.zeros(padded_bits, dtype=np.uint64)
-    w_hi = np.zeros(padded_bits, dtype=np.uint64)
-    w_lo[:n_taxa] = w_lo_raw
-    w_hi[:n_taxa] = w_hi_raw
+
+    def _byte_lut(w_raw: np.ndarray) -> np.ndarray:
+        padded = np.zeros(8 * n_bytes, dtype=np.uint64)
+        padded[:n_taxa] = w_raw
+        return np.bitwise_xor.reduce(
+            np.where(byte_bits[None], padded.reshape(n_bytes, 1, 8), np.uint64(0)),
+            axis=2,
+        )
 
     # byte_lut[j, v] is the XOR of taxon weights set in byte value v at position j.
-    lut_lo = np.bitwise_xor.reduce(
-        np.where(byte_bits[None], w_lo.reshape(n_bytes, 1, 8), np.uint64(0)),
-        axis=2,
-    )
-    lut_hi = np.bitwise_xor.reduce(
-        np.where(byte_bits[None], w_hi.reshape(n_bytes, 1, 8), np.uint64(0)),
-        axis=2,
-    )
+    lut_lo = _byte_lut(w_lo_raw)
+    lut_hi = _byte_lut(w_hi_raw)
 
     sizes = np.empty(n_clades + 1, dtype=np.uint32)
     first = np.empty(n_clades + 1, dtype=np.uint32)

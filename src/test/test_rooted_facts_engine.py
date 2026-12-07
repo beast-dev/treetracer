@@ -30,6 +30,29 @@ BINARY_TREES = (
 BINARY_NAMES = tuple(f"t{i}" for i in range(len(BINARY_TREES)))
 
 
+def _small_catalog() -> CladeCatalog:
+    """Clades for 3-taxon tree ((0, 1), 2): 0..2 tips, 3={0,1}, 4=root."""
+    return CladeCatalog(
+        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
+        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
+        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
+        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
+    )
+
+
+@pytest.fixture(scope="module")
+def binary_snap() -> SparseSnapshot:
+    _, _, snap = rf_distance_with_sparse_snapshots_from_newick_iter(
+        list(BINARY_NAMES),
+        iter(BINARY_TREES),
+        [{}],
+        [0] * len(BINARY_TREES),
+        rooted=True,
+        lengths=True,
+    )
+    return snap
+
+
 def test_lookup_tree_right_children_resolves_64bit_h_lo_collision():
     cand_cols = np.array([[10, 11, 12, 13]], dtype=np.uint32)
     cand_pos = np.array([[0, 1, 2, 3]], dtype=np.intp)
@@ -43,12 +66,8 @@ def test_lookup_tree_right_children_resolves_64bit_h_lo_collision():
         np.array([[42, 42, 10, 99]], dtype=np.uint64),
         np.array([[200, 100, 1, 3]], dtype=np.uint64),
     )
-    np.testing.assert_array_equal(
-        right_cols, np.array([[12, 11, 10, 13]], dtype=np.uint32)
-    )
-    np.testing.assert_array_equal(
-        right_pos, np.array([[2, 1, 0, 3]], dtype=np.intp)
-    )
+    np.testing.assert_array_equal(right_cols, np.array([[12, 11, 10, 13]], dtype=np.uint32))
+    np.testing.assert_array_equal(right_pos, np.array([[2, 1, 0, 3]], dtype=np.intp))
 
     with pytest.raises(ValueError, match="binary trees"):
         _lookup_tree_right_children(
@@ -69,15 +88,15 @@ def test_split_hash_table_deduplicates_rehashes_and_rejects_conflicts():
     hi = (lo + 1000).astype(np.uint32)
     pool_keys = (parents << np.uint64(32)) | lo
 
-    idx = rng.integers(0, n_uniq, size=6_000)
-    idx = np.concatenate([np.arange(n_uniq), idx, np.arange(50), np.arange(50)])
-    keys = pool_keys[idx]
-    his = hi[idx]
+    idx = np.concatenate(
+        [np.arange(n_uniq), rng.integers(0, n_uniq, size=6_000), np.arange(50), np.arange(50)]
+    )
+    keys, his = pool_keys[idx], hi[idx]
 
     ht = _SplitHashTable(expected_splits=16)
-    ids1 = ht.insert_block(keys[:3_000], his[:3_000])
-    ids2 = ht.insert_block(keys[3_000:], his[3_000:])
-    all_ids = np.concatenate([ids1, ids2])
+    all_ids = np.concatenate(
+        [ht.insert_block(keys[:3_000], his[:3_000]), ht.insert_block(keys[3_000:], his[3_000:])]
+    )
     table = ht.to_split_table()
 
     assert len(table) == n_uniq
@@ -92,13 +111,7 @@ def test_split_hash_table_deduplicates_rehashes_and_rejects_conflicts():
 
 
 def test_check_split_arrays_invariants_validates_size_xor_min_leaf_and_order():
-    # Clades: 0={0}, 1={1}, 2={2}, 3={0,1}, 4=root={0,1,2}.
-    cat = CladeCatalog(
-        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
-        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
-        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
-        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
-    )
+    cat = _small_catalog()
     p = np.array([3, 4], dtype=np.uint32)
     l = np.array([0, 2], dtype=np.uint32)
     r = np.array([1, 3], dtype=np.uint32)
@@ -122,14 +135,8 @@ def test_check_split_arrays_invariants_validates_size_xor_min_leaf_and_order():
 
 
 def test_derive_block_arrays_reconstructs_splits_and_heights():
-    # Tree: ((0:1.0, 1:2.0):3.0, 2:4.0); clades 0..2 are tips, 3={0,1}, 4=root.
-    # Root distances: {0,1}=3, tip0=4, tip1=5, tip2=4 -> root_height=5.
-    cat = CladeCatalog(
-        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
-        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
-        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
-        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
-    )
+    # Tree: ((0:1.0, 1:2.0):3.0, 2:4.0) -> root_height=5.0.
+    cat = _small_catalog()
     cols = np.array([[0, 1, 2, 3]], dtype=np.uint32)
     lens = np.array([[1.0, 2.0, 4.0, 3.0]], dtype=np.float32)
     node_h = np.empty((1, 4), dtype=np.float32)
@@ -147,12 +154,7 @@ def test_derive_block_arrays_reconstructs_splits_and_heights():
 
 
 def test_derive_rooted_facts_deduplicates_splits_and_returns_readonly_arrays():
-    cat = CladeCatalog(
-        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
-        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
-        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
-        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
-    )
+    cat = _small_catalog()
     cols = np.array([[0, 1, 2, 3], [0, 1, 2, 3]], dtype=np.uint32)
     lens = np.array([[1.0, 2.0, 4.0, 3.0], [2.0, 1.0, 3.0, 2.0]], dtype=np.float32)
 
@@ -165,48 +167,28 @@ def test_derive_rooted_facts_deduplicates_splits_and_returns_readonly_arrays():
         assert arr.flags.writeable is False
 
 
-def test_v3_rooted_facts_two_taxa_and_multiblock_parity(monkeypatch):
+def test_v3_rooted_facts_two_taxa_and_multiblock_parity(binary_snap, monkeypatch):
     _, _, snap2 = rf_distance_with_sparse_snapshots_from_newick_iter(
-        ["t0", "t1"],
-        iter(["(A:1.5,B:2.5);", "(A:3.0,B:1.0);"]),
-        [{}],
-        [0, 0],
-        rooted=True,
-        lengths=True,
+        ["t0", "t1"], iter(["(A:1.5,B:2.5);", "(A:3.0,B:1.0);"]), [{}], [0, 0], rooted=True, lengths=True
     )
     f2 = rooted_facts_from_sparse(snap2)
     assert f2.n_observed_splits == 1
     np.testing.assert_allclose(f2.root_heights, np.array([2.5, 3.0], dtype=np.float32))
 
-    _, _, snap = rf_distance_with_sparse_snapshots_from_newick_iter(
-        list(BINARY_NAMES),
-        iter(BINARY_TREES),
-        [{}],
-        [0] * len(BINARY_TREES),
-        rooted=True,
-        lengths=True,
-    )
-    ref = rooted_facts_from_sparse(snap)
-
+    ref = rooted_facts_from_sparse(binary_snap)
     monkeypatch.setattr(eng, "_BLOCK_ENTRIES", 1)
-    multi = rooted_facts_from_sparse(snap)
+    multi = rooted_facts_from_sparse(binary_snap)
     np.testing.assert_array_equal(multi.node_heights, ref.node_heights)
     np.testing.assert_array_equal(multi.root_heights, ref.root_heights)
     assert multi.n_observed_splits == ref.n_observed_splits
-    for row in range(snap.n_trees):
+    for row in range(binary_snap.n_trees):
         got_set = {tuple(x) for x in multi.split_table[multi.split_ids[row]].tolist()}
         ref_set = {tuple(x) for x in ref.split_table[ref.split_ids[row]].tolist()}
         assert got_set == ref_set
 
 
-def test_singletons_prefix_fast_path_matches_general_fallback():
-    # Ordered singleton-prefix synthetic block: compare fast path vs general path.
-    cat = CladeCatalog(
-        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
-        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
-        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
-        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
-    )
+def test_singletons_prefix_fast_path_matches_general_fallback(binary_snap):
+    cat = _small_catalog()
     cols = np.array([[0, 1, 2, 3]], dtype=np.uint32)
     lens = np.array([[1.0, 2.0, 4.0, 3.0]], dtype=np.float32)
     nh_fast, rh_fast = np.empty((1, 4), dtype=np.float32), np.empty(1, dtype=np.float32)
@@ -219,27 +201,17 @@ def test_singletons_prefix_fast_path_matches_general_fallback():
     np.testing.assert_array_equal(hi_fast, hi_gen)
 
     # Permute column order within each row of a real v3 snapshot to exercise fallback.
-    _, _, snap = rf_distance_with_sparse_snapshots_from_newick_iter(
-        list(BINARY_NAMES),
-        iter(BINARY_TREES),
-        [{}],
-        [0] * len(BINARY_TREES),
-        rooted=True,
-        lengths=True,
-    )
-    ref = rooted_facts_from_sparse(snap)
-    w = 2 * snap.n_taxa - 2
-    rev_cols = snap.column_indices.reshape(snap.n_trees, w)[:, ::-1].reshape(-1).copy()
-    rev_lens = snap.lengths.reshape(snap.n_trees, w)[:, ::-1].reshape(-1).copy()
+    ref = rooted_facts_from_sparse(binary_snap)
+    w = 2 * binary_snap.n_taxa - 2
     perm_snap = SparseSnapshot(
-        tree_names=snap.tree_names,
-        leaf_names=snap.leaf_names,
-        n_clades=snap.n_clades,
-        packed_clades=snap.packed_clades,
-        row_offsets=snap.row_offsets,
-        column_indices=rev_cols,
+        tree_names=binary_snap.tree_names,
+        leaf_names=binary_snap.leaf_names,
+        n_clades=binary_snap.n_clades,
+        packed_clades=binary_snap.packed_clades,
+        row_offsets=binary_snap.row_offsets,
+        column_indices=binary_snap.column_indices.reshape(binary_snap.n_trees, w)[:, ::-1].reshape(-1).copy(),
         rooted=True,
-        lengths=rev_lens,
+        lengths=binary_snap.lengths.reshape(binary_snap.n_trees, w)[:, ::-1].reshape(-1).copy(),
     )
     perm = rooted_facts_from_sparse(perm_snap)
     np.testing.assert_array_equal(perm.root_heights, ref.root_heights)
@@ -257,20 +229,12 @@ def test_default_worker_count_policy():
     assert _default_worker_count(500_000, 5_000_000, cpu_count=16) == 2
 
 
-def test_multithreaded_rooted_facts_matches_single_threaded_bit_for_bit(monkeypatch):
-    _, _, snap = rf_distance_with_sparse_snapshots_from_newick_iter(
-        list(BINARY_NAMES),
-        iter(BINARY_TREES),
-        [{}],
-        [0] * len(BINARY_TREES),
-        rooted=True,
-        lengths=True,
-    )
+def test_multithreaded_rooted_facts_matches_single_threaded_bit_for_bit(binary_snap, monkeypatch):
     monkeypatch.setattr(eng, "_BLOCK_ENTRIES", 1)
-    seq = rooted_facts_from_sparse(snap)
+    seq = rooted_facts_from_sparse(binary_snap)
 
     monkeypatch.setattr(eng, "_PARALLEL_MIN_ENTRIES", 1)
-    par = rooted_facts_from_sparse(snap)
+    par = rooted_facts_from_sparse(binary_snap)
 
     np.testing.assert_array_equal(par.node_heights, seq.node_heights)
     np.testing.assert_array_equal(par.root_heights, seq.root_heights)

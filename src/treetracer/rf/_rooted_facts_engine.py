@@ -87,15 +87,36 @@ def _default_worker_count(
     if n_entries < _PARALLEL_MIN_ENTRIES:
         return 1
     cores = (os.cpu_count() or 1) if cpu_count is None else cpu_count
-    if cores >= 6:
-        workers = 4
-    elif cores >= 4:
-        workers = 2
-    else:
-        workers = 1
-    if n_clades > _LARGE_CATALOG_CLADES:
-        workers = min(workers, 2)
-    return workers
+    workers = 4 if cores >= 6 else (2 if cores >= 4 else 1)
+    return min(workers, 2) if n_clades > _LARGE_CATALOG_CLADES else workers
+
+
+def _scatter_unique_slots(
+    table: np.ndarray,
+    init_slots: np.ndarray,
+    mask: int,
+) -> None:
+    """Insert unique indices ``0..len(init_slots)-1`` into an empty open-addressing table."""
+    all_idx = np.arange(len(init_slots), dtype=np.uint32)
+    table[init_slots] = all_idx
+    miss = table[init_slots] != all_idx
+    if not np.any(miss):
+        return
+    rem = all_idx[miss]
+    slots = init_slots[miss]
+    base = slots & ~mask
+    slots = base | ((slots + 1) & mask)
+    while rem.size:
+        e_idx = np.flatnonzero(table[slots] == _EMPTY_SLOT)
+        if e_idx.size:
+            er, es = rem[e_idx], slots[e_idx]
+            table[es] = er
+            keep = np.ones(rem.size, dtype=np.bool_)
+            keep[e_idx[table[es] == er]] = False
+            rem, base = rem[keep], base[keep]
+            slots = base | ((slots[keep] + 1) & mask)
+        else:
+            slots = base | ((slots + 1) & mask)
 
 
 def _lookup_tree_right_children(
@@ -119,14 +140,14 @@ def _lookup_tree_right_children(
     cap = 1 << bits
     mask = cap - 1
     shift = np.uint64(64 - bits)
-    total_q = bt * n_splits
     total_slots = bt * cap
     slot_dtype = np.int32 if total_slots < (1 << 31) else np.intp
 
-    if table_buf is not None and table_buf.size >= total_slots:
-        table = table_buf[:total_slots]
-    else:
-        table = np.empty(total_slots, dtype=np.uint32)
+    table = (
+        table_buf[:total_slots]
+        if table_buf is not None and table_buf.size >= total_slots
+        else np.empty(total_slots, dtype=np.uint32)
+    )
     table.fill(_EMPTY_SLOT)
 
     fc_lo = np.ascontiguousarray(cand_h_lo).ravel()
@@ -139,29 +160,7 @@ def _lookup_tree_right_children(
         cand_init = ((fc_lo * _FIB_HASH_MULT) >> shift).astype(slot_dtype) + base_off
         right_init = ((fr_lo * _FIB_HASH_MULT) >> shift).astype(slot_dtype) + base_off
 
-    # Pass-0 insert into empty table (resolves ~80-90% of candidates without probing).
-    all_idx = np.arange(total_q, dtype=np.uint32)
-    table[cand_init] = all_idx
-    miss = table[cand_init] != all_idx
-    if np.any(miss):
-        rem = all_idx[miss]
-        slots = cand_init[miss]
-        tree_base = slots & ~mask
-        slots = tree_base | ((slots + 1) & mask)
-        while len(rem):
-            e_idx = np.flatnonzero(table[slots] == _EMPTY_SLOT)
-            if e_idx.size:
-                er = rem[e_idx]
-                es = slots[e_idx]
-                table[es] = er
-                won = table[es] == er
-                keep = np.ones(len(rem), dtype=np.bool_)
-                keep[e_idx[won]] = False
-                rem = rem[keep]
-                tree_base = tree_base[keep]
-                slots = tree_base | ((slots[keep] + 1) & mask)
-            else:
-                slots = tree_base | ((slots + 1) & mask)
+    _scatter_unique_slots(table, cand_init, mask)
 
     # Pass-0 probe (resolves ~80-90% of right-child queries in one lookup).
     cand = table[right_init]
@@ -181,8 +180,7 @@ def _lookup_tree_right_children(
             if np.any(ok2):
                 cand[q_idx[ok2]] = c2[ok2]
                 m2 = ~ok2
-                q_idx = q_idx[m2]
-                q_base = q_base[m2]
+                q_idx, q_base = q_idx[m2], q_base[m2]
                 q_slots = q_base | ((q_slots[m2] + 1) & mask)
             else:
                 q_slots = q_base | ((q_slots + 1) & mask)
@@ -226,27 +224,9 @@ class _SplitHashTable:
         table = np.full(new_cap, _EMPTY_SLOT, dtype=np.uint32)
         if self.n_found:
             uk = self.uniq_keys[: self.n_found]
-            all_ids = np.arange(self.n_found, dtype=np.uint32)
             with np.errstate(over="ignore"):
                 init_slots = ((uk * _FIB_HASH_MULT) >> shift).astype(np.intp)
-            table[init_slots] = all_ids
-            miss = table[init_slots] != all_ids
-            if np.any(miss):
-                rem = all_ids[miss]
-                slots = (init_slots[miss] + 1) & mask
-                while len(rem):
-                    e_idx = np.flatnonzero(table[slots] == _EMPTY_SLOT)
-                    if e_idx.size:
-                        er = rem[e_idx]
-                        es = slots[e_idx]
-                        table[es] = er
-                        won = table[es] == er
-                        keep = np.ones(len(rem), dtype=np.bool_)
-                        keep[e_idx[won]] = False
-                        rem = rem[keep]
-                        slots = (slots[keep] + 1) & mask
-                    else:
-                        slots = (slots + 1) & mask
+            _scatter_unique_slots(table, init_slots, mask)
         self.table = table
         self.cap = new_cap
         self.mask = mask
@@ -280,68 +260,56 @@ class _SplitHashTable:
 
             table = self.table
             mask = self.mask
+            rem: np.ndarray | None = None
 
             # Pass-0 hit fast path when table already holds splits.
             if self.n_found:
                 cur = table[slots]
                 empty = cur == _EMPTY_SLOT
-                safe_cur = np.where(empty, 0, cur)
-                hit = (~empty) & (self.uniq_keys[safe_cur] == ck)
+                hit = (~empty) & (self.uniq_keys[np.where(empty, 0, cur)] == ck)
                 if np.any(hit):
                     hit_sids = cur[hit]
                     if np.any(self.uniq_hi[hit_sids] != ch[hit]):
-                        raise ValueError(
-                            "rooted clade rows do not form binary trees"
-                        )
+                        raise ValueError("rooted clade rows do not form binary trees")
                     out_slice[hit] = hit_sids
                     if np.all(hit):
                         pos += sub
                         continue
                     rem = np.flatnonzero(~hit).astype(np.uint32)
                     slots = (slots[rem] + (~empty[rem])) & mask
-                else:
-                    rem = np.arange(sub, dtype=np.uint32)
-            else:
+            if rem is None:
                 rem = np.arange(sub, dtype=np.uint32)
 
-            while len(rem):
+            while rem.size:
                 cur = table[slots]
                 empty = cur == _EMPTY_SLOT
                 e_idx = np.flatnonzero(empty)
-                has_empty = e_idx.size > 0
-                has_occ = e_idx.size < rem.size
+                o_idx = np.flatnonzero(~empty)
+                keep = np.ones(rem.size, dtype=np.bool_)
+                advance = np.zeros(rem.size, dtype=np.bool_)
 
-                keep = np.ones(len(rem), dtype=np.bool_)
-                advance = np.zeros(len(rem), dtype=np.bool_)
-
-                if has_occ:
-                    o_idx = np.flatnonzero(~empty)
+                if o_idx.size:
                     o_rem = rem[o_idx]
                     o_sid = cur[o_idx]
                     matched = self.uniq_keys[o_sid] == ck[o_rem]
                     m_sub = np.flatnonzero(matched)
                     if m_sub.size:
-                        m_idx = o_idx[m_sub]
-                        m_rem = o_rem[m_sub]
-                        m_sid = o_sid[m_sub]
+                        m_rem, m_sid = o_rem[m_sub], o_sid[m_sub]
                         if np.any(self.uniq_hi[m_sid] != ch[m_rem]):
                             raise ValueError(
                                 "rooted clade rows do not form binary trees"
                             )
                         out_slice[m_rem] = m_sid
-                        keep[m_idx] = False
+                        keep[o_idx[m_sub]] = False
                     if m_sub.size < o_idx.size:
                         advance[o_idx[~matched]] = True
 
-                if has_empty:
-                    e_rem = rem[e_idx]
-                    e_slots = slots[e_idx]
+                if e_idx.size:
+                    e_rem, e_slots = rem[e_idx], slots[e_idx]
                     table[e_slots] = e_rem
                     won = table[e_slots] == e_rem
-                    w_idx = e_idx[won]
-                    w_rem = e_rem[won]
-                    w_slots = e_slots[won]
-                    nw = len(w_rem)
+                    w_rem, w_slots = e_rem[won], e_slots[won]
+                    nw = w_rem.size
                     if self.n_found + nw >= int(_EMPTY_SLOT):
                         raise ValueError(
                             "rooted facts support fewer than 2^32 - 1 observed splits"
@@ -355,7 +323,7 @@ class _SplitHashTable:
                     self.uniq_hi[self.n_found : self.n_found + nw] = ch[w_rem]
                     out_slice[w_rem] = new_ids
                     self.n_found += nw
-                    keep[w_idx] = False
+                    keep[e_idx[won]] = False
                     # Empty-slot losers keep advance=False so the next iteration
                     # re-checks the newly filled slot (deduplicating same-chunk ties).
 
@@ -375,6 +343,22 @@ class _SplitHashTable:
     def to_split_table(self) -> np.ndarray:
         parents, lo, hi = self.to_split_arrays()
         return np.column_stack([parents, lo, hi])
+
+
+def _scratch(
+    tls: threading.local | None,
+    name: str,
+    size: int,
+    dtype: type,
+) -> np.ndarray:
+    """Return a reusable per-thread scratch buffer of length ``size``."""
+    if tls is None:
+        return np.empty(size, dtype=dtype)
+    buf = getattr(tls, name, None)
+    if buf is None or buf.size < size:
+        buf = np.empty(size, dtype=dtype)
+        setattr(tls, name, buf)
+    return buf[:size]
 
 
 def _derive_block_arrays(
@@ -426,6 +410,9 @@ def _derive_block_arrays(
         int_sizes = sizes[int_pos]
         g_first = int_first.astype(np.int32) + (int_pos // width) * n_taxa
 
+    parent_pos = np.empty((bt, n_splits), dtype=np.int32)
+    left_pos = np.empty((bt, n_splits), dtype=np.int32)
+    parent_cols = np.empty((bt, n_splits), dtype=cols.dtype)
     if n_int_tree:
         if np.any(int_sizes < 2) or np.any(int_sizes >= n_taxa):
             raise ValueError("rooted clade rows do not form binary trees")
@@ -437,9 +424,7 @@ def _derive_block_arrays(
             raise ValueError("rooted clade rows do not form binary trees")
         indptr = csr.indptr
         b_pos = csr.data
-        b_len = np.diff(indptr)
-        has_int = b_len > 0
-
+        has_int = np.diff(indptr) > 0
         run_last_pos = np.where(
             has_int, b_pos[np.maximum(indptr[1:] - 1, 0)], sing_pos
         ).reshape(bt, n_taxa)
@@ -447,58 +432,26 @@ def _derive_block_arrays(
         int_left_pos = np.empty_like(b_pos)
         int_left_pos[1:] = b_pos[:-1]
         int_left_pos[indptr[:-1][has_int]] = sing_pos[has_int]
+
+        parent_pos[:, :-1] = b_pos.reshape(bt, n_int_tree)
+        left_pos[:, :-1] = int_left_pos.reshape(bt, n_int_tree)
+        parent_cols[:, :-1] = cols[parent_pos[:, :-1]]
     else:
-        b_pos = np.empty(0, dtype=np.int32)
-        int_left_pos = np.empty(0, dtype=np.int32)
         run_last_pos = sing_pos.reshape(bt, n_taxa)
 
-    parent_pos = np.empty((bt, n_splits), dtype=np.int32)
-    if n_int_tree:
-        parent_pos[:, :-1] = b_pos.reshape(bt, n_int_tree)
     parent_pos[:, -1] = sentinel
-
-    left_pos = np.empty((bt, n_splits), dtype=np.int32)
-    if n_int_tree:
-        left_pos[:, :-1] = int_left_pos.reshape(bt, n_int_tree)
     left_pos[:, -1] = run_last_pos[:, 0]
-
-    parent_cols = np.empty((bt, n_splits), dtype=cols.dtype)
-    if n_int_tree:
-        parent_cols[:, :-1] = cols[parent_pos[:, :-1]]
     parent_cols[:, -1] = n_clades
     left_cols = cols[left_pos]
 
     cand_pos = run_last_pos[:, 1:]
     cand_cols = cols[cand_pos]
 
-    # Reuse per-thread scratch buffers across blocks when ``tls`` is provided.
-    if tls is not None:
-        rc_cap = 1 << max(2, (n_splits * 4).bit_length())
-        need_rc = bt * rc_cap
-        rc_table_buf = getattr(tls, "rc_table", None)
-        if rc_table_buf is None or rc_table_buf.size < need_rc:
-            rc_table_buf = np.empty(need_rc, dtype=np.uint32)
-            tls.rc_table = rc_table_buf
-        lo_buf = getattr(tls, "left_of", None)
-        if lo_buf is None or lo_buf.size < sentinel:
-            lo_buf = np.empty(sentinel, dtype=np.int32)
-            tls.left_of = lo_buf
-        ro_buf = getattr(tls, "right_of", None)
-        if ro_buf is None or ro_buf.size < sentinel:
-            ro_buf = np.empty(sentinel, dtype=np.int32)
-            tls.right_of = ro_buf
-        d_buf = getattr(tls, "distances", None)
-        if d_buf is None or d_buf.size < sentinel:
-            d_buf = np.empty(sentinel, dtype=np.float64)
-            tls.distances = d_buf
-        left_of = lo_buf[:sentinel]
-        right_of = ro_buf[:sentinel]
-        distances = d_buf[:sentinel]
-    else:
-        rc_table_buf = None
-        left_of = np.empty(sentinel, dtype=np.int32)
-        right_of = np.empty(sentinel, dtype=np.int32)
-        distances = np.empty(sentinel, dtype=np.float64)
+    rc_cap = 1 << max(2, (n_splits * 4).bit_length())
+    rc_table_buf = _scratch(tls, "rc_table", bt * rc_cap, np.uint32)
+    left_of = _scratch(tls, "left_of", sentinel, np.int32)
+    right_of = _scratch(tls, "right_of", sentinel, np.int32)
+    distances = _scratch(tls, "distances", sentinel, np.float64)
 
     right_cols, right_pos = _lookup_tree_right_children(
         cand_cols,
@@ -567,19 +520,15 @@ def _check_split_arrays_invariants(
     """Verify every observed split in O(S) using size, 128-bit XOR, and min_leaf."""
 
     def _check_slice(sl: slice) -> None:
-        ps = parents[sl]
-        ls = left[sl]
-        rs = right[sl]
-        if np.any(ls >= rs):
-            raise ValueError("rooted clade rows do not form binary trees")
-        if np.any(catalog.sizes[ls] + catalog.sizes[rs] != catalog.sizes[ps]):
-            raise ValueError("rooted clade rows do not form binary trees")
-        if np.any((catalog.h_lo[ls] ^ catalog.h_lo[rs]) != catalog.h_lo[ps]) or np.any(
-            (catalog.h_hi[ls] ^ catalog.h_hi[rs]) != catalog.h_hi[ps]
-        ):
-            raise ValueError("rooted clade rows do not form binary trees")
-        if np.any(
-            np.minimum(catalog.first[ls], catalog.first[rs]) != catalog.first[ps]
+        ps, ls, rs = parents[sl], left[sl], right[sl]
+        if (
+            np.any(ls >= rs)
+            or np.any(catalog.sizes[ls] + catalog.sizes[rs] != catalog.sizes[ps])
+            or np.any((catalog.h_lo[ls] ^ catalog.h_lo[rs]) != catalog.h_lo[ps])
+            or np.any((catalog.h_hi[ls] ^ catalog.h_hi[rs]) != catalog.h_hi[ps])
+            or np.any(
+                np.minimum(catalog.first[ls], catalog.first[rs]) != catalog.first[ps]
+            )
         ):
             raise ValueError("rooted clade rows do not form binary trees")
 

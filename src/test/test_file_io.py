@@ -124,6 +124,31 @@ def test_no_translate_fallback_normalizes_quoted_tip_values(tmp_path):
     }
 
 
+def test_no_translate_fallback_preserves_quoted_tips_with_delimiters(tmp_path):
+    """Quoted tip labels containing spaces, commas, or escaped quotes stay intact."""
+    trees_path = tmp_path / "quoted-delim-notranslate.trees"
+    trees_path.write_text(
+        "#NEXUS\n"
+        "Begin trees;\n"
+        "  tree tree_1 = [&R] "
+        "('taxon with spaces':0.1,('A,B':0.2,('O''Brien':0.3,\"C (1)\":0.4):0.5):0.6);\n"
+        "End;\n",
+        encoding="utf-8",
+    )
+
+    db = TreeManagerPandas()
+    process_nexus_trees_streaming(
+        str(trees_path), db, file_source="quoted-delim-notranslate.trees"
+    )
+
+    assert db.get_translate_map("quoted-delim-notranslate.trees") == {
+        "'taxon with spaces'": "taxon with spaces",
+        "'A,B'": "A,B",
+        "'O''Brien'": "O'Brien",
+        '"C (1)"': "C (1)",
+    }
+
+
 @pytest.mark.integration
 def test_byte_offset_read_matches_source_line(db_with_fixture, trees_path):
     """For a random tree row, the bytes at (offset, offset+length) in

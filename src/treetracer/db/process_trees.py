@@ -127,7 +127,7 @@ def _extract_tip_labels(newick: str) -> set:
     in TreeAnnotator/BEAST annotations cannot be mistaken for tip delimiters.
     """
     matches = re.findall(
-        r'\[[^\]]*\]|(?<=[(,])\s*([^\s():,\[\]]+)',
+        r"\[[^\]]*\]|(?<=[(,])\s*('(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[^\s():,\[\]]+)",
         newick,
     )
     return {label for label in matches if label}

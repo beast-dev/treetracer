@@ -248,14 +248,12 @@ def source_summary_from_rooted_facts(
             flat_columns,
             minlength=snapshot.n_clades,
         )
-        # The destination is float64, so NumPy promotes each retained float32
-        # height before the unbuffered row-major update. This reproduces the
-        # source-stream addition order for every exact clade without retaining
-        # a second full-size float64 height matrix.
-        np.add.at(
-            height_sums_by_column,
+        # Accumulate chunk heights in float64 via weighted bincount (much faster
+        # than unbuffered np.add.at) without retaining a full float64 height matrix.
+        height_sums_by_column += np.bincount(
             flat_columns,
-            heights.reshape(-1),
+            weights=heights.reshape(-1),
+            minlength=snapshot.n_clades,
         )
 
         split_ids = snapshot.split_ids[row_block]

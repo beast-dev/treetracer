@@ -352,6 +352,8 @@ def _derive_block_arrays(
     n_clades: int,
     node_heights_out: np.ndarray,
     root_heights_out: np.ndarray,
+    *,
+    singletons_prefix: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute one block's heights in-place and return ``(pair_keys, hi)``."""
     bt, width = columns.shape
@@ -362,22 +364,34 @@ def _derive_block_arrays(
     cols = columns.ravel()
 
     # O(N) C++ bucket-sort internal clades by (tree, min_leaf) and in-bucket size.
-    sizes = catalog.sizes[cols]
-    is_sing = sizes == 1
-    sing_raw = np.flatnonzero(is_sing).astype(np.int32)
-    if sing_raw.size != bt * n_taxa:
-        raise ValueError("rooted clade rows do not form binary trees")
-    sing_first = catalog.first[cols[sing_raw]].astype(np.int32)
-    sing_tree = sing_raw // width
-    sing_pos = np.full(bt * n_taxa, -1, dtype=np.int32)
-    sing_pos[sing_tree * n_taxa + sing_first] = sing_raw
-    if np.any(sing_pos < 0):
-        raise ValueError("rooted clade rows do not form binary trees")
-    int_pos = np.flatnonzero(~is_sing).astype(np.int32)
-    int_cols = cols[int_pos]
-    int_first = catalog.first[int_cols]
-    int_sizes = sizes[int_pos]
-    g_first = int_first.astype(np.int32) + (int_pos // width) * n_taxa
+    if singletons_prefix:
+        starts = np.arange(bt, dtype=np.int32)[:, None] * width
+        int_cols = columns[:, n_taxa:].ravel()
+        int_first = catalog.first[int_cols]
+        int_sizes = catalog.sizes[int_cols]
+        tree_ids = np.repeat(np.arange(bt, dtype=np.int32), n_int_tree)
+        g_first = int_first.astype(np.int32) + tree_ids * n_taxa
+        int_pos = (
+            np.arange(n_taxa, width, dtype=np.int32)[None, :] + starts
+        ).ravel()
+        sing_pos = (np.arange(n_taxa, dtype=np.int32)[None, :] + starts).ravel()
+    else:
+        sizes = catalog.sizes[cols]
+        is_sing = sizes == 1
+        sing_raw = np.flatnonzero(is_sing).astype(np.int32)
+        if sing_raw.size != bt * n_taxa:
+            raise ValueError("rooted clade rows do not form binary trees")
+        sing_first = catalog.first[cols[sing_raw]].astype(np.int32)
+        sing_tree = sing_raw // width
+        sing_pos = np.full(bt * n_taxa, -1, dtype=np.int32)
+        sing_pos[sing_tree * n_taxa + sing_first] = sing_raw
+        if np.any(sing_pos < 0):
+            raise ValueError("rooted clade rows do not form binary trees")
+        int_pos = np.flatnonzero(~is_sing).astype(np.int32)
+        int_cols = cols[int_pos]
+        int_first = catalog.first[int_cols]
+        int_sizes = sizes[int_pos]
+        g_first = int_first.astype(np.int32) + (int_pos // width) * n_taxa
 
     if n_int_tree:
         if np.any(int_sizes < 2) or np.any(int_sizes >= n_taxa):
@@ -462,7 +476,10 @@ def _derive_block_arrays(
         raise ValueError("rooted clade rows do not form binary trees")
 
     d2 = distances.reshape(bt, width)
-    root_distance = distances[sing_pos].reshape(bt, n_taxa).max(axis=1)
+    if singletons_prefix:
+        root_distance = d2[:, :n_taxa].max(axis=1)
+    else:
+        root_distance = distances[sing_pos].reshape(bt, n_taxa).max(axis=1)
     with np.errstate(over="ignore", invalid="ignore"):
         node_heights_out[:] = root_distance[:, None] - d2
         root_heights_out[:] = root_distance
@@ -534,6 +551,19 @@ def derive_rooted_facts(
 
     catalog = build_catalog()
 
+    # Verify columns 0..n_taxa-1 really are the singleton tips 0..n_taxa-1
+    # in taxon order before taking the prefix fast path (holds for v4
+    # CladeRefTable; safely falls back on arbitrary column orderings).
+    singletons_prefix = bool(
+        n_clades >= n_taxa
+        and np.all(catalog.sizes[:n_taxa] == 1)
+        and np.all(
+            catalog.first[:n_taxa]
+            == np.arange(n_taxa, dtype=catalog.first.dtype)
+        )
+        and np.all(columns[:, :n_taxa] == np.arange(n_taxa, dtype=columns.dtype))
+    )
+
     for rows in blocks:
         pk, hi = _derive_block_arrays(
             columns[rows],
@@ -542,6 +572,7 @@ def derive_rooted_facts(
             n_clades,
             node_heights[rows],
             root_heights[rows],
+            singletons_prefix=singletons_prefix,
         )
         split_ht.insert_block(pk, hi, out=split_ids[rows].ravel())
         split_ids[rows].sort(axis=1)

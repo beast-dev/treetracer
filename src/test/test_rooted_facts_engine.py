@@ -16,6 +16,7 @@ from treetracer.rf._rooted_facts_engine import (
     derive_rooted_facts,
 )
 from treetracer.rf.rooted_facts import rooted_facts_from_sparse
+from treetracer.rf.sparse_snapshots import SparseSnapshot
 
 
 BINARY_TREES = (
@@ -195,3 +196,52 @@ def test_v3_rooted_facts_two_taxa_and_multiblock_parity(monkeypatch):
         got_set = {tuple(x) for x in multi.split_table[multi.split_ids[row]].tolist()}
         ref_set = {tuple(x) for x in ref.split_table[ref.split_ids[row]].tolist()}
         assert got_set == ref_set
+
+
+def test_singletons_prefix_fast_path_matches_general_fallback():
+    # Ordered singleton-prefix synthetic block: compare fast path vs general path.
+    cat = CladeCatalog(
+        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
+        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
+        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
+        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
+    )
+    cols = np.array([[0, 1, 2, 3]], dtype=np.uint32)
+    lens = np.array([[1.0, 2.0, 4.0, 3.0]], dtype=np.float32)
+    nh_fast, rh_fast = np.empty((1, 4), dtype=np.float32), np.empty(1, dtype=np.float32)
+    nh_gen, rh_gen = np.empty((1, 4), dtype=np.float32), np.empty(1, dtype=np.float32)
+    pk_fast, hi_fast = _derive_block_arrays(cols, lens, cat, 4, nh_fast, rh_fast, singletons_prefix=True)
+    pk_gen, hi_gen = _derive_block_arrays(cols, lens, cat, 4, nh_gen, rh_gen, singletons_prefix=False)
+    np.testing.assert_array_equal(nh_fast, nh_gen)
+    np.testing.assert_array_equal(rh_fast, rh_gen)
+    np.testing.assert_array_equal(pk_fast, pk_gen)
+    np.testing.assert_array_equal(hi_fast, hi_gen)
+
+    # Permute column order within each row of a real v3 snapshot to exercise fallback.
+    _, _, snap = rf_distance_with_sparse_snapshots_from_newick_iter(
+        list(BINARY_NAMES),
+        iter(BINARY_TREES),
+        [{}],
+        [0] * len(BINARY_TREES),
+        rooted=True,
+        lengths=True,
+    )
+    ref = rooted_facts_from_sparse(snap)
+    w = 2 * snap.n_taxa - 2
+    rev_cols = snap.column_indices.reshape(snap.n_trees, w)[:, ::-1].reshape(-1).copy()
+    rev_lens = snap.lengths.reshape(snap.n_trees, w)[:, ::-1].reshape(-1).copy()
+    perm_snap = SparseSnapshot(
+        tree_names=snap.tree_names,
+        leaf_names=snap.leaf_names,
+        n_clades=snap.n_clades,
+        packed_clades=snap.packed_clades,
+        row_offsets=snap.row_offsets,
+        column_indices=rev_cols,
+        rooted=True,
+        lengths=rev_lens,
+    )
+    perm = rooted_facts_from_sparse(perm_snap)
+    np.testing.assert_array_equal(perm.root_heights, ref.root_heights)
+    np.testing.assert_array_equal(perm.node_heights[:, ::-1], ref.node_heights)
+    np.testing.assert_array_equal(perm.split_ids, ref.split_ids)
+    np.testing.assert_array_equal(perm.split_table, ref.split_table)

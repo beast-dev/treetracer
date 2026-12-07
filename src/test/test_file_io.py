@@ -124,6 +124,31 @@ def test_no_translate_fallback_normalizes_quoted_tip_values(tmp_path):
     }
 
 
+def test_no_translate_fallback_preserves_quoted_tips_with_delimiters(tmp_path):
+    """Quoted tip labels containing spaces, commas, or escaped quotes stay intact."""
+    trees_path = tmp_path / "quoted-delim-notranslate.trees"
+    trees_path.write_text(
+        "#NEXUS\n"
+        "Begin trees;\n"
+        "  tree tree_1 = [&R] "
+        "('taxon with spaces':0.1,('A,B':0.2,('O''Brien':0.3,\"C (1)\":0.4):0.5):0.6);\n"
+        "End;\n",
+        encoding="utf-8",
+    )
+
+    db = TreeManagerPandas()
+    process_nexus_trees_streaming(
+        str(trees_path), db, file_source="quoted-delim-notranslate.trees"
+    )
+
+    assert db.get_translate_map("quoted-delim-notranslate.trees") == {
+        "'taxon with spaces'": "taxon with spaces",
+        "'A,B'": "A,B",
+        "'O''Brien'": "O'Brien",
+        '"C (1)"': "C (1)",
+    }
+
+
 @pytest.mark.integration
 def test_byte_offset_read_matches_source_line(db_with_fixture, trees_path):
     """For a random tree row, the bytes at (offset, offset+length) in
@@ -312,3 +337,60 @@ def test_sidebar_notifies_to_add_rooted_flag_on_defaulted_file(tmp_path, monkeyp
     assert notif.color == "yellow"
     assert "[&R]" in notif.message
     assert "unrooted" in notif.message.lower()
+
+
+def test_streaming_emits_concise_summary_log_without_batch_spam(tmp_path, monkeypatch):
+    """Multi-batch loading emits one summary INFO line instead of per-batch spam."""
+    from treetracer.db import process_trees
+
+    logs: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        process_trees, "add_log", lambda msg, level="INFO": logs.append((level, msg))
+    )
+
+    nexus_path = tmp_path / "five.trees"
+    nexus_path.write_text(
+        "#NEXUS\n"
+        "Begin trees;\n"
+        "    Translate\n"
+        "        1 A,\n"
+        "        2 B,\n"
+        "        3 C\n"
+        "    ;\n"
+        + "".join(f"tree t{i} = [&R] ((1:1,2:1):1,3:2);\n" for i in range(5))
+        + "End;\n",
+        encoding="utf-8",
+    )
+    db = TreeManagerPandas()
+    process_nexus_trees_streaming(
+        str(nexus_path), db, file_source="five.trees", batch_size=2, transaction_size=4
+    )
+
+    assert len(logs) == 1
+    level, msg = logs[0]
+    assert level == "INFO"
+    assert "NEXUS" in msg
+    assert "5 trees" in msg
+    assert "3 taxa (Translate block)" in msg
+    assert "ROOTED (5R / 0U / 0 none)" in msg
+
+    # Flagless plain Newick emits one WARNING (no doubled prefix) + one INFO summary.
+    logs.clear()
+    plain_path = tmp_path / "plain.trees"
+    plain_path.write_text(
+        "((A:1,B:1):1,C:2);\n((A:1,C:1):1,B:2);\n",
+        encoding="utf-8",
+    )
+    process_nexus_trees_streaming(
+        str(plain_path), db, file_source="plain.trees", batch_size=1, transaction_size=1
+    )
+
+    assert [lvl for lvl, _ in logs] == ["WARNING", "INFO"]
+    assert logs[0][1] == (
+        "No [&R] or [&U] rooting flag found in plain.trees; "
+        "loaded as unrooted. Add [&R] to tree lines if these trees are rooted."
+    )
+    assert "plain Newick" in logs[1][1]
+    assert "2 trees" in logs[1][1]
+    assert "3 taxa (from first tree)" in logs[1][1]
+    assert "UNROOTED (0R / 0U / 2 none)" in logs[1][1]

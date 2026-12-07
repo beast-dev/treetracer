@@ -9,7 +9,6 @@ This module provides the main API for TreeTracer's tree processing functionality
 
 from typing import List, Dict, Any, Optional
 import json
-import time
 import pandas as pd
 from .process_trees import process_nexus_trees_streaming
 from .tree_manager import get_tree_manager
@@ -49,8 +48,6 @@ class TreeService:
             file_source = nexus_file_path.split('/')[-1]
         
         try:
-            start_time = time.time()
-            
             # Stream directly to database with optimized batch processing
             inserted_count = process_nexus_trees_streaming(
                 nexus_file_path, 
@@ -59,10 +56,6 @@ class TreeService:
                 batch_size=200,    # Optimized for ~700 trees/second
                 transaction_size=1000  # Balance memory vs commit frequency
             )
-            
-            total_time = time.time() - start_time
-            from ..logger import add_log
-            add_log(f"Total loading time: {total_time:.2f}s")
 
             if inserted_count == 0:
                 self.db_manager.clear_trees(file_source=file_source)

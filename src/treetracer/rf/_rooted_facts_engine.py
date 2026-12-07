@@ -1,8 +1,17 @@
 """Representation-agnostic sDAG rooted-facts derivation engine.
 
-Provides the shared data contracts and Fibonacci open-addressing hash
-primitives used by both v3 bit-packed snapshots
-(:mod:`~treetracer.rf.rooted_facts`) and future v4 compact clade-ref snapshots.
+Both v3 bit-packed snapshots (:mod:`~treetracer.rf.rooted_facts`) and future
+v4 compact clade-ref snapshots share this engine, supplying only a four-array
+:class:`CladeCatalog` (``sizes``, ``first``, ``h_lo``, ``h_hi``):
+
+- Internal clades in each tree are bucketed by ``(min_leaf, size)`` in
+  ``O(N)`` via SciPy's C++ ``coo_matrix.tocsr()`` (no ``O(N log N)`` sorts).
+- Per-tree right children are matched via batched 25%-load Fibonacci
+  open-addressing tables with 128-bit Zobrist XOR disambiguation.
+- Observed binary splits are deduplicated in streaming order with
+  ``(parent << 32) | lo`` keys (supporting up to ``2^32 - 1`` clades) and
+  verified in ``O(S)`` via exact cardinality + 128-bit XOR + ``min_leaf``
+  invariants.
 """
 
 from __future__ import annotations
@@ -329,3 +338,27 @@ class _SplitHashTable:
     def to_split_table(self) -> np.ndarray:
         parents, lo, hi = self.to_split_arrays()
         return np.column_stack([parents, lo, hi])
+
+
+def _check_split_arrays_invariants(
+    catalog: CladeCatalog,
+    parents: np.ndarray,
+    left: np.ndarray,
+    right: np.ndarray,
+) -> None:
+    """Verify every observed split in O(S) using size, 128-bit XOR, and min_leaf."""
+    if np.any(left >= right):
+        raise ValueError("rooted clade rows do not form binary trees")
+    if np.any(catalog.sizes[left] + catalog.sizes[right] != catalog.sizes[parents]):
+        raise ValueError("rooted clade rows do not form binary trees")
+    if np.any(
+        (catalog.h_lo[left] ^ catalog.h_lo[right]) != catalog.h_lo[parents]
+    ) or np.any(
+        (catalog.h_hi[left] ^ catalog.h_hi[right]) != catalog.h_hi[parents]
+    ):
+        raise ValueError("rooted clade rows do not form binary trees")
+    if np.any(
+        np.minimum(catalog.first[left], catalog.first[right])
+        != catalog.first[parents]
+    ):
+        raise ValueError("rooted clade rows do not form binary trees")

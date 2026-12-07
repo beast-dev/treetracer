@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 
 from treetracer.rf._rooted_facts_engine import (
+    CladeCatalog,
     _SplitHashTable,
+    _check_split_arrays_invariants,
     _lookup_tree_right_children,
 )
 
@@ -70,3 +72,33 @@ def test_split_hash_table_deduplicates_rehashes_and_rejects_conflicts():
 
     with pytest.raises(ValueError, match="binary trees"):
         ht.insert_block(pool_keys[:1], np.array([hi[0] + 1], dtype=np.uint32))
+
+
+def test_check_split_arrays_invariants_validates_size_xor_min_leaf_and_order():
+    # Clades: 0={0}, 1={1}, 2={2}, 3={0,1}, 4=root={0,1,2}.
+    cat = CladeCatalog(
+        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
+        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
+        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
+        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
+    )
+    p = np.array([3, 4], dtype=np.uint32)
+    l = np.array([0, 2], dtype=np.uint32)
+    r = np.array([1, 3], dtype=np.uint32)
+    _check_split_arrays_invariants(cat, p, l, r)
+
+    # Violating lo < hi, size sum, h_hi XOR, or min_leaf must each raise.
+    with pytest.raises(ValueError, match="binary trees"):
+        _check_split_arrays_invariants(cat, p, r, l)
+    with pytest.raises(ValueError, match="binary trees"):
+        _check_split_arrays_invariants(
+            cat, np.array([4], dtype=np.uint32), np.array([0], dtype=np.uint32), np.array([1], dtype=np.uint32)
+        )
+    bad_hi = CladeCatalog(cat.sizes, cat.first, cat.h_lo, cat.h_hi.copy())
+    bad_hi.h_hi[3] ^= np.uint64(1)
+    with pytest.raises(ValueError, match="binary trees"):
+        _check_split_arrays_invariants(bad_hi, p, l, r)
+    bad_first = CladeCatalog(cat.sizes, cat.first.copy(), cat.h_lo, cat.h_hi)
+    bad_first.first[3] = 1
+    with pytest.raises(ValueError, match="binary trees"):
+        _check_split_arrays_invariants(bad_first, p, l, r)

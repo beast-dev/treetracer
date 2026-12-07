@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from treetracer.rf import rf_distance_with_sparse_snapshots_from_newick_iter
+import treetracer.rf._rooted_facts_engine as eng
 from treetracer.rf._rooted_facts_engine import (
     CladeCatalog,
     _SplitHashTable,
@@ -13,6 +15,17 @@ from treetracer.rf._rooted_facts_engine import (
     _lookup_tree_right_children,
     derive_rooted_facts,
 )
+from treetracer.rf.rooted_facts import rooted_facts_from_sparse
+
+
+BINARY_TREES = (
+    "((A:1.25,B:2.5):3.0,(C:1.5,(D:0.5,E:2.0):1.0):2.5);",
+    "(((A:0.75,C:1.25):2.0,B:3.0):1.5,(D:1.0,E:1.5):2.0);",
+    "((A:1.25,B:2.5):3.0,(C:1.5,(D:0.5,E:2.0):1.0):2.5);",
+    "(A:4.0,(B:3.0,(C:2.0,(D:1.0,E:0.5):0.5):1.0):1.0);",
+    "((D:0.8,E:1.2):2.2,((A:1.1,B:0.9):1.4,C:2.3):0.7);",
+)
+BINARY_NAMES = tuple(f"t{i}" for i in range(len(BINARY_TREES)))
 
 
 def test_lookup_tree_right_children_resolves_64bit_h_lo_collision():
@@ -148,3 +161,37 @@ def test_derive_rooted_facts_deduplicates_splits_and_returns_readonly_arrays():
     np.testing.assert_allclose(derived.root_heights, np.array([5.0, 4.0], dtype=np.float32))
     for arr in (derived.node_heights, derived.root_heights, derived.split_ids, derived.split_table):
         assert arr.flags.writeable is False
+
+
+def test_v3_rooted_facts_two_taxa_and_multiblock_parity(monkeypatch):
+    _, _, snap2 = rf_distance_with_sparse_snapshots_from_newick_iter(
+        ["t0", "t1"],
+        iter(["(A:1.5,B:2.5);", "(A:3.0,B:1.0);"]),
+        [{}],
+        [0, 0],
+        rooted=True,
+        lengths=True,
+    )
+    f2 = rooted_facts_from_sparse(snap2)
+    assert f2.n_observed_splits == 1
+    np.testing.assert_allclose(f2.root_heights, np.array([2.5, 3.0], dtype=np.float32))
+
+    _, _, snap = rf_distance_with_sparse_snapshots_from_newick_iter(
+        list(BINARY_NAMES),
+        iter(BINARY_TREES),
+        [{}],
+        [0] * len(BINARY_TREES),
+        rooted=True,
+        lengths=True,
+    )
+    ref = rooted_facts_from_sparse(snap)
+
+    monkeypatch.setattr(eng, "_BLOCK_ENTRIES", 1)
+    multi = rooted_facts_from_sparse(snap)
+    np.testing.assert_array_equal(multi.node_heights, ref.node_heights)
+    np.testing.assert_array_equal(multi.root_heights, ref.root_heights)
+    assert multi.n_observed_splits == ref.n_observed_splits
+    for row in range(snap.n_trees):
+        got_set = {tuple(x) for x in multi.split_table[multi.split_ids[row]].tolist()}
+        ref_set = {tuple(x) for x in ref.split_table[ref.split_ids[row]].tolist()}
+        assert got_set == ref_set

@@ -7,6 +7,8 @@ import pytest
 
 from treetracer.clade_freq.sister_instability import (
     CladeBackend,
+    _format_pct,
+    _format_top_sisters,
     _packed_intersections,
     _pairwise_jaccard,
     compute_sister_instability,
@@ -529,3 +531,38 @@ def test_cherry_block_quadratic_forms_and_edge_cases():
         j_ref = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
         expected = np.einsum("ij,ij->j", P, j_ref @ P)
         np.testing.assert_allclose(got, expected, atol=1e-12, rtol=0.0)
+
+
+def test_format_top_sisters_tie_break_parity():
+    """Fast _format_top_sisters matches full-sort tie breaking across >=5%, <5%, and empty cases."""
+    def _ref_format(sisters, probs, sizes):
+        if probs is None or not len(observed := np.flatnonzero(probs > 0.0)):
+            return "—"
+        ordered = sorted(
+            observed.tolist(),
+            key=lambda i: (-float(probs[i]), int(sizes[sisters[i]]), int(sisters[i])),
+        )
+        kept = [i for i in ordered if float(probs[i]) >= 0.05][:2] or ordered[:1]
+        return ", ".join(
+            f"{m}-tip {'cherry' if m == 1 else 'sister'} ({_format_pct(float(probs[i]))})"
+            for i in kept
+            for m in (int(sizes[int(sisters[i])]),)
+        )
+
+    sizes = np.array([1, 2, 1, 2, 3, 5, 1, 4], dtype=np.int32)
+    sisters = np.array([5, 3, 1, 2, 0, 4, 6, 7], dtype=np.intp)
+    cases = [
+        None,
+        np.zeros(len(sisters), dtype=np.float64),
+        # All < 0.05 with exact probability tie broken by size then column ID.
+        np.array([0.04, 0.04, 0.04, 0.04, 0.02, 0.0, 0.04, 0.01]),
+        # Multiple >= 0.05 with exact probability & size ties.
+        np.array([0.25, 0.25, 0.25, 0.25, 0.0, 0.0, 0.0, 0.0]),
+        # Single >= 0.05 among many tiny probs.
+        np.array([0.01, 0.02, 0.05, 0.01, 0.01, 0.01, 0.01, 0.01]),
+        # Empty arrays.
+        np.empty(0, dtype=np.float64),
+    ]
+    for probs in cases:
+        s = sisters[: len(probs)] if probs is not None else sisters
+        assert _format_top_sisters(s, probs, sizes=sizes) == _ref_format(s, probs, sizes)

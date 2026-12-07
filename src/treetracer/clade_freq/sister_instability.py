@@ -466,13 +466,24 @@ def _format_top_sisters(
     *,
     sizes: np.ndarray,
 ) -> str:
-    if probs is None or not len(observed := np.flatnonzero(probs > 0.0)):
+    if probs is None:
         return "—"
-    ordered = sorted(
-        observed.tolist(),
-        key=lambda i: (-float(probs[i]), int(sizes[sisters[i]]), int(sisters[i])),
-    )
-    kept = [i for i in ordered if float(probs[i]) >= 0.05][:2] or ordered[:1]
+    big = np.flatnonzero(probs >= 0.05)
+    if len(big):
+        cand = big.tolist()
+        if len(cand) > 1:
+            cand.sort(
+                key=lambda i: (-float(probs[i]), int(sizes[sisters[i]]), int(sisters[i]))
+            )
+        kept = cand[:2]
+    else:
+        max_p = float(probs.max()) if len(probs) else 0.0
+        if max_p <= 0.0:
+            return "—"
+        tied = np.flatnonzero(probs == max_p).tolist()
+        if len(tied) > 1:
+            tied.sort(key=lambda i: (int(sizes[sisters[i]]), int(sisters[i])))
+        kept = tied[:1]
     return ", ".join(
         f"{m}-tip {'cherry' if m == 1 else 'sister'} ({_format_pct(float(probs[i]))})"
         for i in kept

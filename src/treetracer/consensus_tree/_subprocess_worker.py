@@ -501,39 +501,28 @@ def _build_mrhipstr_worker_payload(
 ) -> Dict[str, Any]:
     """Assemble the MrHIPSTR statistics dict and worker return payload."""
     import statistics
-    import time
 
     if len(selected_internal_frequencies) != n_tips - 1:
         raise RuntimeError(
             "MrHIPSTR topology has an unexpected number of internal clades"
         )
+    freqs = selected_internal_frequencies
     mrhipstr_statistics = {
         "total_trees": int(n_trees),
         "n_tips": int(n_tips),
         "total_unique_clades": int(total_unique_clades),
         "clades_in_more_than_one_tree": int(clades_in_more_than_one_tree),
         "topology_seconds": float(topology_seconds),
-        "lowest_clade_credibility": float(min(selected_internal_frequencies)),
-        "mean_clade_credibility": float(
-            statistics.fmean(selected_internal_frequencies)
-        ),
-        "median_clade_credibility": float(
-            statistics.median(selected_internal_frequencies)
-        ),
-        "clades_with_credibility_1": sum(
-            f == 1.0 for f in selected_internal_frequencies
-        ),
-        "clades_with_credibility_gt_0_99": sum(
-            f > 0.99 for f in selected_internal_frequencies
-        ),
-        "clades_with_credibility_gt_0_95": sum(
-            f > 0.95 for f in selected_internal_frequencies
-        ),
-        "clades_with_credibility_gt_0_5": sum(
-            f > 0.5 for f in selected_internal_frequencies
-        ),
+        "lowest_clade_credibility": float(min(freqs)),
+        "mean_clade_credibility": float(statistics.fmean(freqs)),
+        "median_clade_credibility": float(statistics.median(freqs)),
+        "clades_with_credibility_1": sum(f == 1.0 for f in freqs),
+        "clades_with_credibility_gt_0_99": sum(f > 0.99 for f in freqs),
+        "clades_with_credibility_gt_0_95": sum(f > 0.95 for f in freqs),
+        "clades_with_credibility_gt_0_5": sum(f > 0.5 for f in freqs),
     }
     profile["statistics_seconds"] = time.perf_counter() - statistics_started_at
+    min_bl = exported.minimum_branch_length
     return {
         "nexus_bytes": exported.nexus_bytes,
         "summary_method": "mrhipstr",
@@ -545,11 +534,7 @@ def _build_mrhipstr_worker_payload(
         "counts": counts,
         "cols_in_consensus_tree": topology.cols_in_consensus_tree,
         "negative_branch_count": int(exported.negative_branch_count),
-        "minimum_branch_length": (
-            None
-            if exported.minimum_branch_length is None
-            else float(exported.minimum_branch_length)
-        ),
+        "minimum_branch_length": None if min_bl is None else float(min_bl),
         "mcc_statistics": None,
         "mrhipstr_statistics": mrhipstr_statistics,
         "missing_taxa": set(),
@@ -567,13 +552,11 @@ def _compute_mrhipstr_from_sdag(
     stage: Any,
 ) -> Dict[str, Any]:
     """Run integer-ID sDAG MrHIPSTR directly from persisted rooted facts."""
-    import time
-
     import numpy as np
 
     from .sdag_summary import (
         aggregate_sdag_selection,
-        compute_sdag_mrhipstr_topology,
+        compute_sdag_hipstr_topology,
         serialize_sdag_mrhipstr_tree,
     )
 
@@ -581,7 +564,6 @@ def _compute_mrhipstr_from_sdag(
     profile["clade_collection_seconds"] = 0.0
 
     started = time.perf_counter()
-    wlog("MrHIPSTR sDAG rooted-facts aggregation started")
     summary = aggregate_sdag_selection(
         rooted_facts,
         selected_idx,
@@ -589,31 +571,26 @@ def _compute_mrhipstr_from_sdag(
     )
     profile["source_tree_ingestion_seconds"] = time.perf_counter() - started
     wlog(
-        "MrHIPSTR sDAG rooted-facts aggregation finished: "
-        f"active_splits={len(summary.active_splits)}, "
-        f"taxa={summary.n_taxa}, "
-        f"elapsed={profile['source_tree_ingestion_seconds']:.3f}s"
+        f"MrHIPSTR sDAG aggregation finished: active_splits={len(summary.active_splits)}, "
+        f"taxa={summary.n_taxa}, elapsed={profile['source_tree_ingestion_seconds']:.3f}s"
     )
 
     started = time.perf_counter()
-    wlog("MrHIPSTR sDAG wavefront DP started")
-    topology = compute_sdag_mrhipstr_topology(
+    topology = compute_sdag_hipstr_topology(
         facts=rooted_facts,
         summary=summary,
+        majority_rule=True,
         progress=stage(0.53, 0.80, "Running MrHIPSTR…"),
     )
     topology_seconds = time.perf_counter() - started
     profile["topology_search_seconds"] = topology_seconds
     wlog(
-        "MrHIPSTR sDAG wavefront DP finished: "
-        f"selected_clades={len(topology.selected_columns)}, "
-        f"majority_clades={topology.majority_clade_count}, "
-        f"elapsed={topology_seconds:.3f}s"
+        f"MrHIPSTR sDAG wavefront DP finished: selected={len(topology.selected_columns)}, "
+        f"majority={topology.majority_clade_count}, elapsed={topology_seconds:.3f}s"
     )
 
     stage(0.80, 0.98, "Writing summary tree…")
     started = time.perf_counter()
-    wlog("MrHIPSTR mean-height serialization started")
     exported = serialize_sdag_mrhipstr_tree(
         topology=topology,
         summary=summary,
@@ -624,9 +601,7 @@ def _compute_mrhipstr_from_sdag(
     profile["nexus_serialization_seconds"] = time.perf_counter() - started
     profile["nexus_created_wall_time"] = time.time()
     wlog(
-        "MrHIPSTR mean-height serialization finished: "
-        f"negative_branches={exported.negative_branch_count}, "
-        f"minimum_branch_length={exported.minimum_branch_length!r}, "
+        f"MrHIPSTR serialization finished: negative_branches={exported.negative_branch_count}, "
         f"elapsed={profile['nexus_serialization_seconds']:.3f}s"
     )
 

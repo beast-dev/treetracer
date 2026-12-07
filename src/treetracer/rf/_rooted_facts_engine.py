@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import threading
 
 import numpy as np
 from scipy.sparse import coo_matrix
@@ -354,6 +355,7 @@ def _derive_block_arrays(
     root_heights_out: np.ndarray,
     *,
     singletons_prefix: bool = False,
+    tls: threading.local | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute one block's heights in-place and return ``(pair_keys, hi)``."""
     bt, width = columns.shape
@@ -438,6 +440,35 @@ def _derive_block_arrays(
     cand_pos = run_last_pos[:, 1:]
     cand_cols = cols[cand_pos]
 
+    # Reuse per-thread scratch buffers across blocks when ``tls`` is provided.
+    if tls is not None:
+        rc_cap = 1 << max(2, (n_splits * 4).bit_length())
+        need_rc = bt * rc_cap
+        rc_table_buf = getattr(tls, "rc_table", None)
+        if rc_table_buf is None or rc_table_buf.size < need_rc:
+            rc_table_buf = np.empty(need_rc, dtype=np.uint32)
+            tls.rc_table = rc_table_buf
+        lo_buf = getattr(tls, "left_of", None)
+        if lo_buf is None or lo_buf.size < sentinel:
+            lo_buf = np.empty(sentinel, dtype=np.int32)
+            tls.left_of = lo_buf
+        ro_buf = getattr(tls, "right_of", None)
+        if ro_buf is None or ro_buf.size < sentinel:
+            ro_buf = np.empty(sentinel, dtype=np.int32)
+            tls.right_of = ro_buf
+        d_buf = getattr(tls, "distances", None)
+        if d_buf is None or d_buf.size < sentinel:
+            d_buf = np.empty(sentinel, dtype=np.float64)
+            tls.distances = d_buf
+        left_of = lo_buf[:sentinel]
+        right_of = ro_buf[:sentinel]
+        distances = d_buf[:sentinel]
+    else:
+        rc_table_buf = None
+        left_of = np.empty(sentinel, dtype=np.int32)
+        right_of = np.empty(sentinel, dtype=np.int32)
+        distances = np.empty(sentinel, dtype=np.float64)
+
     right_cols, right_pos = _lookup_tree_right_children(
         cand_cols,
         cand_pos,
@@ -445,16 +476,17 @@ def _derive_block_arrays(
         catalog.h_hi[cand_cols],
         catalog.h_lo[parent_cols] ^ catalog.h_lo[left_cols],
         catalog.h_hi[parent_cols] ^ catalog.h_hi[left_cols],
+        table_buf=rc_table_buf,
     )
 
     # Root-down BFS height accumulation in float64, rounded to float32 at the end.
-    left_of = np.full(sentinel, -1, dtype=np.int32)
-    right_of = np.full(sentinel, -1, dtype=np.int32)
+    left_of.fill(-1)
+    right_of.fill(-1)
     if n_int_tree:
         left_of[parent_pos[:, :-1]] = left_pos[:, :-1]
         right_of[parent_pos[:, :-1]] = right_pos[:, :-1]
     flat_lengths = lengths.ravel()
-    distances = np.full(sentinel, np.nan, dtype=np.float64)
+    distances.fill(np.nan)
     frontier = np.concatenate([left_pos[:, -1], right_pos[:, -1]])
     above = np.zeros(len(frontier), dtype=np.float64)
     visited = 0
@@ -548,6 +580,7 @@ def derive_rooted_facts(
     # Typical observed splits are ~1.1-1.5x n_clades; clamp to total tree splits.
     expected_splits = min(n_trees * n_splits, max(n_splits, int(n_clades * 1.25)))
     split_ht = _SplitHashTable(expected_splits)
+    tls = threading.local()
 
     catalog = build_catalog()
 
@@ -573,6 +606,7 @@ def derive_rooted_facts(
             node_heights[rows],
             root_heights[rows],
             singletons_prefix=singletons_prefix,
+            tls=tls,
         )
         split_ht.insert_block(pk, hi, out=split_ids[rows].ravel())
         split_ids[rows].sort(axis=1)

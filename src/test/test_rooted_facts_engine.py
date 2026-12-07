@@ -11,6 +11,7 @@ from treetracer.rf._rooted_facts_engine import (
     _check_split_arrays_invariants,
     _derive_block_arrays,
     _lookup_tree_right_children,
+    derive_rooted_facts,
 )
 
 
@@ -128,3 +129,22 @@ def test_derive_block_arrays_reconstructs_splits_and_heights():
         for k, h in zip(pair_keys, hi)
     }
     assert splits == {(3, 0, 1), (4, 2, 3)}
+
+
+def test_derive_rooted_facts_deduplicates_splits_and_returns_readonly_arrays():
+    cat = CladeCatalog(
+        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
+        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
+        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
+        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
+    )
+    cols = np.array([[0, 1, 2, 3], [0, 1, 2, 3]], dtype=np.uint32)
+    lens = np.array([[1.0, 2.0, 4.0, 3.0], [2.0, 1.0, 3.0, 2.0]], dtype=np.float32)
+
+    derived = derive_rooted_facts(cols, lens, 4, lambda: cat)
+
+    assert len(derived.split_table) == 2
+    assert np.all(derived.split_ids[:, 1:] > derived.split_ids[:, :-1])
+    np.testing.assert_allclose(derived.root_heights, np.array([5.0, 4.0], dtype=np.float32))
+    for arr in (derived.node_heights, derived.root_heights, derived.split_ids, derived.split_table):
+        assert arr.flags.writeable is False

@@ -16,6 +16,7 @@ v4 compact clade-ref snapshots share this engine, supplying only a four-array
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -28,6 +29,9 @@ _HASH_SEED = 20251001
 # 64-bit Fibonacci hashing multiplier (floor(2^64 / phi)) and empty uint32 slot.
 _FIB_HASH_MULT = np.uint64(11400714819323198485)
 _EMPTY_SLOT = np.uint32(0xFFFF_FFFF)
+
+# Trees are derived in L2-friendly blocks (~512K clade entries).
+_BLOCK_ENTRIES = 1 << 19
 
 
 @dataclass(frozen=True, slots=True)
@@ -493,3 +497,73 @@ def _check_split_arrays_invariants(
         != catalog.first[parents]
     ):
         raise ValueError("rooted clade rows do not form binary trees")
+
+
+def derive_rooted_facts(
+    columns: np.ndarray,
+    lengths: np.ndarray,
+    n_clades: int,
+    build_catalog: Callable[[], CladeCatalog],
+) -> DerivedRootedFacts:
+    """Derive heights and deduplicated binary splits from clade rows and a catalog.
+
+    Args:
+        columns: ``uint32[n_trees, 2*n_taxa - 2]`` clade column matrix.
+        lengths: ``float32[n_trees, 2*n_taxa - 2]`` branch lengths above each clade.
+        n_clades: Number of non-root clades (root sentinel is ``n_clades``).
+        build_catalog: Callable returning the representation's :class:`CladeCatalog`.
+    """
+    n_trees, width = columns.shape
+    n_taxa = width // 2 + 1
+    n_splits = n_taxa - 1
+    if n_clades >= (1 << 32) - 1:
+        raise ValueError("rooted facts support fewer than 2^32 - 1 clades")
+
+    step = max(1, _BLOCK_ENTRIES // width)
+    blocks = [
+        slice(start, min(start + step, n_trees))
+        for start in range(0, n_trees, step)
+    ]
+
+    node_heights = np.empty((n_trees, width), dtype=np.float32)
+    root_heights = np.empty(n_trees, dtype=np.float32)
+    split_ids = np.empty((n_trees, n_splits), dtype=np.uint32)
+    # Typical observed splits are ~1.1-1.5x n_clades; clamp to total tree splits.
+    expected_splits = min(n_trees * n_splits, max(n_splits, int(n_clades * 1.25)))
+    split_ht = _SplitHashTable(expected_splits)
+
+    catalog = build_catalog()
+
+    for rows in blocks:
+        pk, hi = _derive_block_arrays(
+            columns[rows],
+            lengths[rows],
+            catalog,
+            n_clades,
+            node_heights[rows],
+            root_heights[rows],
+        )
+        split_ht.insert_block(pk, hi, out=split_ids[rows].ravel())
+        split_ids[rows].sort(axis=1)
+
+    if not (
+        np.all(np.isfinite(node_heights)) and np.all(np.isfinite(root_heights))
+    ):
+        raise ValueError("rooted facts need finite float32 heights")
+
+    parents, lo_arr, hi_arr = split_ht.to_split_arrays()
+    _check_split_arrays_invariants(catalog, parents, lo_arr, hi_arr)
+
+    del split_ht
+    split_table = np.column_stack([parents, lo_arr, hi_arr])
+
+    for arr in (node_heights, root_heights, split_ids, split_table):
+        if arr.flags.writeable:
+            arr.setflags(write=False)
+
+    return DerivedRootedFacts(
+        node_heights=node_heights,
+        root_heights=root_heights,
+        split_ids=split_ids,
+        split_table=split_table,
+    )

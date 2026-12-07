@@ -665,10 +665,17 @@ def _receive_worker_result(
                     f"{job_name} exceeded its {policy.max_runtime_s:.0f}s "
                     "maximum runtime"
                 ) from exc
-            raise WorkerHeartbeatTimeout(
-                f"persistent worker sent no heartbeat or result for "
-                f"{policy.heartbeat_timeout_s:.0f}s during {job_name}"
-            ) from exc
+            if (
+                policy.heartbeat_timeout_s is not None
+                and now - last_heartbeat_at >= policy.heartbeat_timeout_s
+            ):
+                raise WorkerHeartbeatTimeout(
+                    f"persistent worker sent no heartbeat or result for "
+                    f"{policy.heartbeat_timeout_s:.0f}s during {job_name}"
+                ) from exc
+            # Windows socket timeouts can wake slightly before either deadline;
+            # loop again to wait out the remaining fraction cleanly.
+            continue
 
         message_type = message.get("type")
         if message_type == "heartbeat":

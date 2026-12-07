@@ -23,6 +23,7 @@ from ..rf.rooted_facts import (
 
 _PACKED_JACCARD_THRESHOLD = 256
 _BINCOUNT_CHUNK_ROWS = 64
+_POPCOUNT_CHUNK_ROWS = 4096
 
 # Lowest set bit (0..7) per uint8 byte under RapidTrees' little-bit-order packing.
 _LOWEST_BIT = np.array(
@@ -209,6 +210,44 @@ def _bincount_splits(
 # ---------------------------------------------------------------------------
 
 
+def _u64_popcount_rows(packed_2d: np.ndarray) -> np.ndarray:
+    """Chunked hardware uint64 popcount per row of ``uint8[N, B]``."""
+    n, b = packed_2d.shape
+    if n == 0:
+        return np.empty(0, dtype=np.int32)
+    out = np.empty(n, dtype=np.int32)
+    b64 = (b // 8) * 8
+    for start in range(0, n, _POPCOUNT_CHUNK_ROWS):
+        blk = np.ascontiguousarray(packed_2d[start : start + _POPCOUNT_CHUNK_ROWS])
+        if b64:
+            acc = np.bitwise_count(blk[:, :b64].view(np.uint64)).sum(
+                axis=1, dtype=np.int32
+            )
+        else:
+            acc = np.zeros(len(blk), dtype=np.int32)
+        if b64 < b:
+            acc += np.bitwise_count(blk[:, b64:]).sum(axis=1, dtype=np.int32)
+        out[start : start + len(blk)] = acc
+    return out
+
+
+def _packed_intersections(
+    int_sub: np.ndarray,
+    n_taxa: int,
+    *,
+    packed_threshold: int = _PACKED_JACCARD_THRESHOLD,
+) -> np.ndarray:
+    """Exact ``float64[k, k]`` pairwise leaf intersections on packed clade rows."""
+    if len(int_sub) <= packed_threshold:
+        return np.bitwise_count(int_sub[:, None, :] & int_sub[None, :, :]).sum(
+            axis=2, dtype=np.float64
+        )
+    unpacked = np.unpackbits(int_sub, axis=1, bitorder="little")[
+        :, :n_taxa
+    ].astype(np.float32)
+    return (unpacked @ unpacked.T).astype(np.float64)
+
+
 def _pairwise_jaccard(
     packed_clades: np.ndarray,
     sizes: np.ndarray,
@@ -221,17 +260,11 @@ def _pairwise_jaccard(
     k = len(sisters)
     if k <= 1:
         return np.ones((k, k), dtype=np.float64)
-    subset = packed_clades[sisters]
+    subset = np.ascontiguousarray(packed_clades[sisters])
     s = sizes[sisters].astype(np.float64)
-    if k <= packed_threshold:
-        inter = np.bitwise_count(subset[:, None, :] & subset[None, :, :]).sum(
-            axis=2, dtype=np.float64
-        )
-    else:
-        unpacked = np.unpackbits(subset, axis=1, bitorder="little")[
-            :, :n_taxa
-        ].astype(np.float32)
-        inter = (unpacked @ unpacked.T).astype(np.float64)
+    inter = _packed_intersections(
+        subset, n_taxa, packed_threshold=packed_threshold
+    )
     return _jaccard_from_intersections(inter, s)
 
 
@@ -243,21 +276,32 @@ def packed_clades_backend(
 ) -> CladeBackend:
     """Build a :class:`CladeBackend` over v3 bit-packed ``packed_clades``."""
     n_clades = int(packed_clades.shape[0])
-    all_sizes = np.bitwise_count(packed_clades).sum(axis=1, dtype=np.int32)
 
-    def _tip_taxon_map(_split_table: np.ndarray) -> np.ndarray:
+    def _tip_taxon_map(split_table: np.ndarray) -> np.ndarray:
         col_to_taxon = np.full(n_clades, -1, dtype=np.int32)
-        tip_cols = np.flatnonzero(all_sizes == 1)
+        if n_clades == 0:
+            return col_to_taxon
+        # Split parents always have size >= 2; only popcount non-parent candidates.
+        is_non_parent = np.ones(n_clades, dtype=np.bool_)
+        if len(split_table):
+            parents = split_table[:, 0]
+            is_non_parent[parents[parents < n_clades]] = False
+        cand = np.flatnonzero(is_non_parent)
+        if not len(cand):
+            return col_to_taxon
+        tip_cols = cand[_u64_popcount_rows(packed_clades[cand]) == 1]
         if len(tip_cols):
-            tip_packed = packed_clades[tip_cols]
-            first_byte = np.argmax(tip_packed != 0, axis=1)
+            tip_packed = np.ascontiguousarray(packed_clades[tip_cols])
+            fb = np.argmax(tip_packed != 0, axis=1)
             col_to_taxon[tip_cols] = (
-                8 * first_byte + _LOWEST_BIT[tip_packed[np.arange(len(tip_cols)), first_byte]]
+                8 * fb + _LOWEST_BIT[tip_packed[np.arange(len(tip_cols)), fb]]
             )
         return col_to_taxon
 
     def _clade_sizes(cols: np.ndarray) -> np.ndarray:
-        return all_sizes[cols]
+        if len(cols) == 0:
+            return np.empty(0, dtype=np.int32)
+        return _u64_popcount_rows(packed_clades[cols])
 
     def _jaccard_quadratic_forms(
         sisters: np.ndarray,
@@ -265,9 +309,11 @@ def packed_clades_backend(
         _col_to_taxon: np.ndarray,
         query_cols: np.ndarray,
     ) -> np.ndarray:
-        jaccard = _pairwise_jaccard(
-            packed_clades, all_sizes, sisters, n_taxa, packed_threshold=packed_threshold
+        subset = np.ascontiguousarray(packed_clades[sisters])
+        inter = _packed_intersections(
+            subset, n_taxa, packed_threshold=packed_threshold
         )
+        jaccard = _jaccard_from_intersections(inter, s_arr.astype(np.float64))
         return np.einsum("ij,ij->j", query_cols, jaccard @ query_cols)
 
     return CladeBackend(

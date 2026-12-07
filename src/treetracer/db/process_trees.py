@@ -19,6 +19,16 @@ _ASCII_WS = frozenset(b' \t\n\r\x0b\x0c')
 _READ_BUFFER_BYTES = 4 * 1024 * 1024
 
 
+def _format_byte_size(num_bytes: int) -> str:
+    """Format a byte count concisely for UI log messages."""
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024.0 or unit == "TB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{num_bytes} B"
+
+
 def _strip_outer_quotes(label: str) -> str:
     """Decode one balanced quoted NEXUS label.
 
@@ -172,8 +182,6 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
     Returns:
         Total number of trees inserted
     """
-    add_log("Streaming trees (offset mode) directly to database...")
-
     # Register the source file so db_manager can read newicks back later
     db_manager.register_source_file(file_source, nexus_file)
 
@@ -197,10 +205,11 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
     preamble_chunks = []
     preamble_bytes = b''
     translate_map = {}
+    had_translate_block = False
     is_plain_newick = False
     saw_nonempty_preamble = False
 
-    start_time = time.time()
+    start_time = time.perf_counter()
     base_filename = os.path.splitext(file_source)[0]
 
     db_manager.get_connection().execute("BEGIN TRANSACTION")
@@ -246,12 +255,11 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
                     preamble_chunks.clear()
                     preamble_text = preamble_bytes.decode('utf-8', errors='replace')
                     translate_map = _parse_translate_block(preamble_text)
+                    had_translate_block = bool(translate_map)
                     if hasattr(db_manager, 'set_source_preamble'):
                         db_manager.set_source_preamble(
                             file_source, preamble_bytes, translate_map
                         )
-                    add_log(f"Captured preamble ({len(preamble_bytes)} bytes, "
-                          f"{len(translate_map)} taxa in Translate)")
                 elif not saw_nonempty_preamble and _is_plain_newick_line(raw_line, start, end):
                     is_plain_newick = True
                     preamble_captured = True
@@ -260,7 +268,6 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
                     translate_map = {}
                     if hasattr(db_manager, 'set_source_preamble'):
                         db_manager.set_source_preamble(file_source, b'', {})
-                    add_log(f"Detected plain Newick format for {file_source!r}")
                 else:
                     if end > start:
                         saw_nonempty_preamble = True
@@ -332,7 +339,6 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
                     db_manager.set_source_preamble(
                         file_source, preamble_bytes, translate_map
                     )
-                add_log(f"No Translate block; extracted {len(translate_map)} taxa from first tree")
 
             newick_offset = line_start + newick_start
 
@@ -351,43 +357,30 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
             tree_count += 1
 
             if len(batch_data) >= batch_size:
-                batch_start = time.time()
                 inserted = db_manager.insert_trees_batch_raw(batch_data)
-                batch_time = time.time() - batch_start
-
                 total_inserted += inserted
                 trees_in_current_transaction += inserted
                 batch_data = []
 
-                add_log(f"Inserted batch of {inserted} trees in {batch_time:.2f}s (total: {total_inserted})")
-
                 if trees_in_current_transaction >= transaction_size:
-                    commit_start = time.time()
                     db_manager.get_connection().execute("COMMIT")
-                    commit_time = time.time() - commit_start
-                    add_log(f"Committed transaction ({trees_in_current_transaction} trees in {commit_time:.2f}s)")
                     trees_in_current_transaction = 0
                     db_manager.get_connection().execute("BEGIN TRANSACTION")
 
     # Insert remaining
     if batch_data:
-        batch_start = time.time()
         inserted = db_manager.insert_trees_batch_raw(batch_data)
-        batch_time = time.time() - batch_start
         total_inserted += inserted
         trees_in_current_transaction += inserted
-        add_log(f"Final batch of {inserted} trees in {batch_time:.2f}s")
 
     if trees_in_current_transaction > 0:
         db_manager.get_connection().execute("COMMIT")
-        add_log(f"Final commit ({trees_in_current_transaction} trees)")
 
     # Flush pending rows
     if hasattr(db_manager, 'flush'):
         db_manager.flush()
 
-    total_time = time.time() - start_time
-    add_log(f"Streaming complete: {total_inserted} trees in {total_time:.2f}s")
+    total_time = time.perf_counter() - start_time
 
     if total_inserted == 0:
         return 0
@@ -402,8 +395,8 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
         # Within-file inconsistency. Pick rooted (BEAST convention)
         # but flag loudly so the user can investigate.
         add_log(
-            f"WARNING: {file_source!r} mixes rooted ({n_rooted}) and unrooted "
-            f"({n_unrooted}) trees. Treating the file as rooted.", "WARNING",
+            f"{file_source!r} mixes rooted ({n_rooted}) and unrooted "
+            f"({n_unrooted}) trees; treating as rooted.", "WARNING",
         )
         file_rooted = True
     elif n_rooted and not n_unrooted:
@@ -416,18 +409,26 @@ def process_nexus_trees_streaming(nexus_file: str, db_manager, file_source: str,
         # No tree had any flag at all. Default to unrooted and signal
         # callers to notify the user to add [&R] if trees are rooted.
         add_log(
-            f"WARNING: {file_source!r} has no [&R] or [&U] flag on any tree. "
-            "Treating as UNROOTED. Add `[&R]` to the tree "
-            "lines if these trees are meant to be rooted.", "WARNING",
+            f"No [&R] or [&U] rooting flag found in {file_source}; "
+            "loaded as unrooted. Add [&R] to tree lines if these trees are rooted.",
+            "WARNING",
         )
         file_rooted = False
         rooting_defaulted = True
     if hasattr(db_manager, 'set_source_rooted'):
         db_manager.set_source_rooted(file_source, file_rooted, defaulted=rooting_defaulted)
+
+    fmt_label = "plain Newick" if is_plain_newick else "NEXUS"
+    if translate_map:
+        taxa_src = "Translate block" if had_translate_block else "from first tree"
+        taxa_part = f"{len(translate_map):,} taxa ({taxa_src})"
+    else:
+        taxa_part = "0 taxa"
+    rooting_label = "ROOTED" if file_rooted else "UNROOTED"
     add_log(
-        f"Detected rooting for {file_source!r}: "
-        f"{'rooted' if file_rooted else 'unrooted'} "
-        f"(flags: {n_rooted}R / {n_unrooted}U / {n_unknown} none)"
+        f"Loaded {file_source!r} ({_format_byte_size(byte_pos)}, {fmt_label}): "
+        f"{total_inserted:,} trees, {taxa_part}, {rooting_label} "
+        f"({n_rooted}R / {n_unrooted}U / {n_unknown} none) in {total_time:.2f}s"
     )
 
     return total_inserted

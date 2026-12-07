@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.sparse import coo_matrix
 
 
 # Fixed seed for the two independent 64-bit Zobrist weight tables (128-bit hash).
@@ -338,6 +339,136 @@ class _SplitHashTable:
     def to_split_table(self) -> np.ndarray:
         parents, lo, hi = self.to_split_arrays()
         return np.column_stack([parents, lo, hi])
+
+
+def _derive_block_arrays(
+    columns: np.ndarray,
+    lengths: np.ndarray,
+    catalog: CladeCatalog,
+    n_clades: int,
+    node_heights_out: np.ndarray,
+    root_heights_out: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute one block's heights in-place and return ``(pair_keys, hi)``."""
+    bt, width = columns.shape
+    n_taxa = width // 2 + 1
+    n_splits = n_taxa - 1
+    n_int_tree = n_taxa - 2
+    sentinel = bt * width
+    cols = columns.ravel()
+
+    # O(N) C++ bucket-sort internal clades by (tree, min_leaf) and in-bucket size.
+    sizes = catalog.sizes[cols]
+    is_sing = sizes == 1
+    sing_raw = np.flatnonzero(is_sing).astype(np.int32)
+    if sing_raw.size != bt * n_taxa:
+        raise ValueError("rooted clade rows do not form binary trees")
+    sing_first = catalog.first[cols[sing_raw]].astype(np.int32)
+    sing_tree = sing_raw // width
+    sing_pos = np.full(bt * n_taxa, -1, dtype=np.int32)
+    sing_pos[sing_tree * n_taxa + sing_first] = sing_raw
+    if np.any(sing_pos < 0):
+        raise ValueError("rooted clade rows do not form binary trees")
+    int_pos = np.flatnonzero(~is_sing).astype(np.int32)
+    int_cols = cols[int_pos]
+    int_first = catalog.first[int_cols]
+    int_sizes = sizes[int_pos]
+    g_first = int_first.astype(np.int32) + (int_pos // width) * n_taxa
+
+    if n_int_tree:
+        if np.any(int_sizes < 2) or np.any(int_sizes >= n_taxa):
+            raise ValueError("rooted clade rows do not form binary trees")
+        csr = coo_matrix(
+            (int_pos, (g_first, int_sizes.astype(np.int32, copy=False))),
+            shape=(bt * n_taxa, n_taxa),
+        ).tocsr()
+        if csr.nnz != len(int_pos):
+            raise ValueError("rooted clade rows do not form binary trees")
+        indptr = csr.indptr
+        b_pos = csr.data
+        b_len = np.diff(indptr)
+        has_int = b_len > 0
+
+        run_last_pos = np.where(
+            has_int, b_pos[np.maximum(indptr[1:] - 1, 0)], sing_pos
+        ).reshape(bt, n_taxa)
+
+        int_left_pos = np.empty_like(b_pos)
+        int_left_pos[1:] = b_pos[:-1]
+        int_left_pos[indptr[:-1][has_int]] = sing_pos[has_int]
+    else:
+        b_pos = np.empty(0, dtype=np.int32)
+        int_left_pos = np.empty(0, dtype=np.int32)
+        run_last_pos = sing_pos.reshape(bt, n_taxa)
+
+    parent_pos = np.empty((bt, n_splits), dtype=np.int32)
+    if n_int_tree:
+        parent_pos[:, :-1] = b_pos.reshape(bt, n_int_tree)
+    parent_pos[:, -1] = sentinel
+
+    left_pos = np.empty((bt, n_splits), dtype=np.int32)
+    if n_int_tree:
+        left_pos[:, :-1] = int_left_pos.reshape(bt, n_int_tree)
+    left_pos[:, -1] = run_last_pos[:, 0]
+
+    parent_cols = np.empty((bt, n_splits), dtype=cols.dtype)
+    if n_int_tree:
+        parent_cols[:, :-1] = cols[parent_pos[:, :-1]]
+    parent_cols[:, -1] = n_clades
+    left_cols = cols[left_pos]
+
+    cand_pos = run_last_pos[:, 1:]
+    cand_cols = cols[cand_pos]
+
+    right_cols, right_pos = _lookup_tree_right_children(
+        cand_cols,
+        cand_pos,
+        catalog.h_lo[cand_cols],
+        catalog.h_hi[cand_cols],
+        catalog.h_lo[parent_cols] ^ catalog.h_lo[left_cols],
+        catalog.h_hi[parent_cols] ^ catalog.h_hi[left_cols],
+    )
+
+    # Root-down BFS height accumulation in float64, rounded to float32 at the end.
+    left_of = np.full(sentinel, -1, dtype=np.int32)
+    right_of = np.full(sentinel, -1, dtype=np.int32)
+    if n_int_tree:
+        left_of[parent_pos[:, :-1]] = left_pos[:, :-1]
+        right_of[parent_pos[:, :-1]] = right_pos[:, :-1]
+    flat_lengths = lengths.ravel()
+    distances = np.full(sentinel, np.nan, dtype=np.float64)
+    frontier = np.concatenate([left_pos[:, -1], right_pos[:, -1]])
+    above = np.zeros(len(frontier), dtype=np.float64)
+    visited = 0
+    for _ in range(width):
+        if not frontier.size:
+            break
+        here = above + flat_lengths[frontier]
+        distances[frontier] = here
+        visited += frontier.size
+        lf = left_of[frontier]
+        inner = lf >= 0
+        if np.any(inner):
+            h_in = here[inner]
+            frontier = np.concatenate([lf[inner], right_of[frontier[inner]]])
+            above = np.concatenate([h_in, h_in])
+        else:
+            break
+    if visited != sentinel or np.isnan(distances).any():
+        raise ValueError("rooted clade rows do not form binary trees")
+
+    d2 = distances.reshape(bt, width)
+    root_distance = distances[sing_pos].reshape(bt, n_taxa).max(axis=1)
+    with np.errstate(over="ignore", invalid="ignore"):
+        node_heights_out[:] = root_distance[:, None] - d2
+        root_heights_out[:] = root_distance
+
+    lo = np.minimum(left_cols, right_cols)
+    hi = np.maximum(left_cols, right_cols)
+    pair_keys = (parent_cols.astype(np.uint64) << np.uint64(32)) | lo.astype(
+        np.uint64
+    )
+    return pair_keys.ravel(), hi.ravel()
 
 
 def _check_split_arrays_invariants(

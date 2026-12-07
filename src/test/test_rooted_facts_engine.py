@@ -9,6 +9,7 @@ from treetracer.rf._rooted_facts_engine import (
     CladeCatalog,
     _SplitHashTable,
     _check_split_arrays_invariants,
+    _derive_block_arrays,
     _lookup_tree_right_children,
 )
 
@@ -102,3 +103,28 @@ def test_check_split_arrays_invariants_validates_size_xor_min_leaf_and_order():
     bad_first.first[3] = 1
     with pytest.raises(ValueError, match="binary trees"):
         _check_split_arrays_invariants(bad_first, p, l, r)
+
+
+def test_derive_block_arrays_reconstructs_splits_and_heights():
+    # Tree: ((0:1.0, 1:2.0):3.0, 2:4.0); clades 0..2 are tips, 3={0,1}, 4=root.
+    # Root distances: {0,1}=3, tip0=4, tip1=5, tip2=4 -> root_height=5.
+    cat = CladeCatalog(
+        sizes=np.array([1, 1, 1, 2, 3], dtype=np.uint32),
+        first=np.array([0, 1, 2, 0, 0], dtype=np.uint32),
+        h_lo=np.array([11, 22, 44, 11 ^ 22, 11 ^ 22 ^ 44], dtype=np.uint64),
+        h_hi=np.array([101, 202, 404, 101 ^ 202, 101 ^ 202 ^ 404], dtype=np.uint64),
+    )
+    cols = np.array([[0, 1, 2, 3]], dtype=np.uint32)
+    lens = np.array([[1.0, 2.0, 4.0, 3.0]], dtype=np.float32)
+    node_h = np.empty((1, 4), dtype=np.float32)
+    root_h = np.empty(1, dtype=np.float32)
+
+    pair_keys, hi = _derive_block_arrays(cols, lens, cat, 4, node_h, root_h)
+
+    np.testing.assert_allclose(root_h, np.array([5.0], dtype=np.float32))
+    np.testing.assert_allclose(node_h, np.array([[1.0, 0.0, 1.0, 2.0]], dtype=np.float32))
+    splits = {
+        (int(k >> np.uint64(32)), int(k & np.uint64(0xFFFF_FFFF)), int(h))
+        for k, h in zip(pair_keys, hi)
+    }
+    assert splits == {(3, 0, 1), (4, 2, 3)}

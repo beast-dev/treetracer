@@ -474,6 +474,177 @@ def compute_consensus_tree_worker_entry(
     }
 
 
+def _build_mrhipstr_worker_payload(
+    *,
+    exported: Any,
+    topology: Any,
+    counts: Any,
+    n_trees: int,
+    n_tips: int,
+    total_unique_clades: int,
+    clades_in_more_than_one_tree: int,
+    selected_internal_frequencies: List[float],
+    topology_seconds: float,
+    profile: Dict[str, Any],
+    statistics_started_at: float,
+) -> Dict[str, Any]:
+    """Assemble the MrHIPSTR statistics dict and worker return payload."""
+    import statistics
+    import time
+
+    if len(selected_internal_frequencies) != n_tips - 1:
+        raise RuntimeError(
+            "MrHIPSTR topology has an unexpected number of internal clades"
+        )
+    mrhipstr_statistics = {
+        "total_trees": int(n_trees),
+        "n_tips": int(n_tips),
+        "total_unique_clades": int(total_unique_clades),
+        "clades_in_more_than_one_tree": int(clades_in_more_than_one_tree),
+        "topology_seconds": float(topology_seconds),
+        "lowest_clade_credibility": float(min(selected_internal_frequencies)),
+        "mean_clade_credibility": float(
+            statistics.fmean(selected_internal_frequencies)
+        ),
+        "median_clade_credibility": float(
+            statistics.median(selected_internal_frequencies)
+        ),
+        "clades_with_credibility_1": sum(
+            f == 1.0 for f in selected_internal_frequencies
+        ),
+        "clades_with_credibility_gt_0_99": sum(
+            f > 0.99 for f in selected_internal_frequencies
+        ),
+        "clades_with_credibility_gt_0_95": sum(
+            f > 0.95 for f in selected_internal_frequencies
+        ),
+        "clades_with_credibility_gt_0_5": sum(
+            f > 0.5 for f in selected_internal_frequencies
+        ),
+    }
+    profile["statistics_seconds"] = time.perf_counter() - statistics_started_at
+    return {
+        "nexus_bytes": exported.nexus_bytes,
+        "summary_method": "mrhipstr",
+        "height_method": "mean",
+        "consensus_tree_row": None,
+        "summary_tree_name": "MrHIPSTR",
+        "log_clade_credibility": float(topology.log_clade_credibility),
+        "majority_clade_count": int(topology.majority_clade_count),
+        "counts": counts,
+        "cols_in_consensus_tree": topology.cols_in_consensus_tree,
+        "negative_branch_count": int(exported.negative_branch_count),
+        "minimum_branch_length": (
+            None
+            if exported.minimum_branch_length is None
+            else float(exported.minimum_branch_length)
+        ),
+        "mcc_statistics": None,
+        "mrhipstr_statistics": mrhipstr_statistics,
+        "missing_taxa": set(),
+    }
+
+
+def _compute_mrhipstr_from_sdag(
+    *,
+    rooted_facts: Any,
+    selected_idx: List[int],
+    canonical_translate: Optional[Dict[str, str]],
+    canonical_preamble: Optional[bytes],
+    profile: Dict[str, Any],
+    wlog: Any,
+    stage: Any,
+) -> Dict[str, Any]:
+    """Run integer-ID sDAG MrHIPSTR directly from persisted rooted facts."""
+    import time
+
+    import numpy as np
+
+    from .sdag_summary import (
+        aggregate_sdag_selection,
+        compute_sdag_mrhipstr_topology,
+        serialize_sdag_mrhipstr_tree,
+    )
+
+    profile["input_mode"] = "rooted_facts"
+    profile["clade_collection_seconds"] = 0.0
+
+    started = time.perf_counter()
+    wlog("MrHIPSTR sDAG rooted-facts aggregation started")
+    summary = aggregate_sdag_selection(
+        rooted_facts,
+        selected_idx,
+        progress=stage(0.11, 0.53, "Gathering splits and heights…"),
+    )
+    profile["source_tree_ingestion_seconds"] = time.perf_counter() - started
+    wlog(
+        "MrHIPSTR sDAG rooted-facts aggregation finished: "
+        f"active_splits={len(summary.active_splits)}, "
+        f"taxa={summary.n_taxa}, "
+        f"elapsed={profile['source_tree_ingestion_seconds']:.3f}s"
+    )
+
+    started = time.perf_counter()
+    wlog("MrHIPSTR sDAG wavefront DP started")
+    topology = compute_sdag_mrhipstr_topology(
+        facts=rooted_facts,
+        summary=summary,
+        progress=stage(0.53, 0.80, "Running MrHIPSTR…"),
+    )
+    topology_seconds = time.perf_counter() - started
+    profile["topology_search_seconds"] = topology_seconds
+    wlog(
+        "MrHIPSTR sDAG wavefront DP finished: "
+        f"selected_clades={len(topology.selected_columns)}, "
+        f"majority_clades={topology.majority_clade_count}, "
+        f"elapsed={topology_seconds:.3f}s"
+    )
+
+    stage(0.80, 0.98, "Writing summary tree…")
+    started = time.perf_counter()
+    wlog("MrHIPSTR mean-height serialization started")
+    exported = serialize_sdag_mrhipstr_tree(
+        topology=topology,
+        summary=summary,
+        canonical_translate=canonical_translate,
+        nexus_preamble=canonical_preamble or None,
+        tree_name="MrHIPSTR",
+    )
+    profile["nexus_serialization_seconds"] = time.perf_counter() - started
+    profile["nexus_created_wall_time"] = time.time()
+    wlog(
+        "MrHIPSTR mean-height serialization finished: "
+        f"negative_branches={exported.negative_branch_count}, "
+        f"minimum_branch_length={exported.minimum_branch_length!r}, "
+        f"elapsed={profile['nexus_serialization_seconds']:.3f}s"
+    )
+
+    statistics_started_at = time.perf_counter()
+    is_tip = np.zeros(summary.n_clades, dtype=np.bool_)
+    is_tip[list(summary.tip_taxon_by_col)] = True
+    active_internal = (summary.counts > 0) & (~is_tip)
+    return _build_mrhipstr_worker_payload(
+        exported=exported,
+        topology=topology,
+        counts=summary.counts,
+        n_trees=summary.n_trees,
+        n_tips=summary.n_taxa,
+        total_unique_clades=int(np.count_nonzero(active_internal)) + 1,
+        clades_in_more_than_one_tree=(
+            int(np.count_nonzero(active_internal & (summary.counts > 1)))
+            + (1 if summary.n_trees > 1 else 0)
+        ),
+        selected_internal_frequencies=[
+            exported.clade_frequencies[col]
+            for col in topology.selected_columns
+            if col not in summary.tip_taxon_by_col
+        ],
+        topology_seconds=topology_seconds,
+        profile=profile,
+        statistics_started_at=statistics_started_at,
+    )
+
+
 def _compute_mrhipstr_result(
     *,
     matched_records: List[Dict[str, Any]],
@@ -488,8 +659,18 @@ def _compute_mrhipstr_result(
     sparse_snapshot: Any = None,
     stage: Any = _progress_reporter(None),
 ) -> Dict[str, Any]:
-    """Run MrHIPSTR from rooted facts, falling back to source Newicks."""
-    import statistics
+    """Run MrHIPSTR from rooted facts (sDAG) or fall back to source Newicks."""
+    if rooted_facts is not None:
+        return _compute_mrhipstr_from_sdag(
+            rooted_facts=rooted_facts,
+            selected_idx=selected_idx,
+            canonical_translate=translate_maps.get(canonical_source),
+            canonical_preamble=canonical_preamble,
+            profile=profile,
+            wlog=wlog,
+            stage=stage,
+        )
+
     import time
 
     from .mrhipstr import (
@@ -498,11 +679,6 @@ def _compute_mrhipstr_result(
         ingest_source_trees,
         serialize_mrhipstr_tree,
     )
-    from .rooted_facts import (
-        count_selected_clades_from_rooted_facts,
-        decode_rooted_clade_catalog_from_rooted_facts,
-        source_summary_from_rooted_facts,
-    )
     from .sparse_inputs import (
         count_selected_clades_from_sparse_snapshot,
         decode_rooted_clade_catalog_from_sparse_snapshot,
@@ -510,26 +686,15 @@ def _compute_mrhipstr_result(
 
     stage(0.11, 0.17, "Counting clades…")
     started = time.perf_counter()
-    if rooted_facts is not None:
-        selected_counts = count_selected_clades_from_rooted_facts(
-            rooted_facts,
-            selected_idx,
-        )
-        catalog = decode_rooted_clade_catalog_from_rooted_facts(
-            rooted_facts,
-            selected_counts,
-        )
-        input_mode = "rooted_facts"
-    else:
-        selected_counts = count_selected_clades_from_sparse_snapshot(
-            sparse_snapshot,
-            selected_idx,
-        )
-        catalog = decode_rooted_clade_catalog_from_sparse_snapshot(
-            sparse_snapshot,
-            selected_counts,
-        )
-        input_mode = "sparse_snapshot"
+    selected_counts = count_selected_clades_from_sparse_snapshot(
+        sparse_snapshot,
+        selected_idx,
+    )
+    catalog = decode_rooted_clade_catalog_from_sparse_snapshot(
+        sparse_snapshot,
+        selected_counts,
+    )
+    input_mode = "sparse_snapshot"
     profile["input_mode"] = input_mode
     profile["clade_collection_seconds"] = time.perf_counter() - started
     wlog(
@@ -540,34 +705,23 @@ def _compute_mrhipstr_result(
     )
 
     started = time.perf_counter()
-    if rooted_facts is None:
-        stage(0.17, 0.53, "Parsing source trees…")
-        wlog("MrHIPSTR source-tree ingestion started")
-        source_records = _iter_source_tree_records(
-            matched_records,
-            source_file_paths=source_file_paths,
-            translate_maps=translate_maps,
-            record_type=SourceTreeRecord,
-        )
-        try:
-            source_summary = ingest_source_trees(
-                source_records,
-                catalog=catalog,
-                snapshot_counts=selected_counts,
-            )
-        finally:
-            source_records.close()
-        ingestion_label = "source-tree ingestion"
-    else:
-        wlog("MrHIPSTR rooted-facts aggregation started")
-        source_summary = source_summary_from_rooted_facts(
-            rooted_facts,
-            selected_idx,
+    stage(0.17, 0.53, "Parsing source trees…")
+    wlog("MrHIPSTR source-tree ingestion started")
+    source_records = _iter_source_tree_records(
+        matched_records,
+        source_file_paths=source_file_paths,
+        translate_maps=translate_maps,
+        record_type=SourceTreeRecord,
+    )
+    try:
+        source_summary = ingest_source_trees(
+            source_records,
             catalog=catalog,
             snapshot_counts=selected_counts,
-            progress=stage(0.17, 0.53, "Gathering splits and heights…"),
         )
-        ingestion_label = "rooted-facts aggregation"
+    finally:
+        source_records.close()
+    ingestion_label = "source-tree ingestion"
     profile["source_tree_ingestion_seconds"] = (
         time.perf_counter() - started
     )
@@ -625,74 +779,26 @@ def _compute_mrhipstr_result(
         for clade_bits in catalog.clades
         if clade_bits.bit_count() > 1
     )
-    selected_internal_frequencies = [
-        exported.clade_frequencies[clade_bits]
-        for clade_bits in topology.selected_clades
-        if clade_bits.bit_count() > 1
-    ]
-    if len(selected_internal_frequencies) != catalog.n_taxa - 1:
-        raise RuntimeError(
-            "MrHIPSTR topology has an unexpected number of internal clades"
-        )
-    mrhipstr_statistics = {
-        "total_trees": int(source_summary.n_trees),
-        "n_tips": int(catalog.n_taxa),
-        "total_unique_clades": len(internal_clades),
-        "clades_in_more_than_one_tree": sum(
+    return _build_mrhipstr_worker_payload(
+        exported=exported,
+        topology=topology,
+        counts=selected_counts.counts,
+        n_trees=source_summary.n_trees,
+        n_tips=catalog.n_taxa,
+        total_unique_clades=len(internal_clades),
+        clades_in_more_than_one_tree=sum(
             source_summary.observation_counts[clade_bits] > 1
             for clade_bits in internal_clades
         ),
-        "topology_seconds": float(topology_seconds),
-        "lowest_clade_credibility": float(
-            min(selected_internal_frequencies)
-        ),
-        "mean_clade_credibility": float(
-            statistics.fmean(selected_internal_frequencies)
-        ),
-        "median_clade_credibility": float(
-            statistics.median(selected_internal_frequencies)
-        ),
-        "clades_with_credibility_1": sum(
-            frequency == 1.0
-            for frequency in selected_internal_frequencies
-        ),
-        "clades_with_credibility_gt_0_99": sum(
-            frequency > 0.99
-            for frequency in selected_internal_frequencies
-        ),
-        "clades_with_credibility_gt_0_95": sum(
-            frequency > 0.95
-            for frequency in selected_internal_frequencies
-        ),
-        "clades_with_credibility_gt_0_5": sum(
-            frequency > 0.5
-            for frequency in selected_internal_frequencies
-        ),
-    }
-    profile["statistics_seconds"] = (
-        time.perf_counter() - statistics_started_at
+        selected_internal_frequencies=[
+            exported.clade_frequencies[clade_bits]
+            for clade_bits in topology.selected_clades
+            if clade_bits.bit_count() > 1
+        ],
+        topology_seconds=topology_seconds,
+        profile=profile,
+        statistics_started_at=statistics_started_at,
     )
-
-    return {
-        "nexus_bytes": exported.nexus_bytes,
-        "summary_method": "mrhipstr",
-        "height_method": "mean",
-        "consensus_tree_row": None,
-        "summary_tree_name": "MrHIPSTR",
-        "log_clade_credibility": float(topology.log_clade_credibility),
-        "majority_clade_count": int(topology.majority_clade_count),
-        "counts": selected_counts.counts,
-        "cols_in_consensus_tree": topology.cols_in_consensus_tree,
-        "negative_branch_count": int(exported.negative_branch_count),
-        "minimum_branch_length": (
-            None
-            if exported.minimum_branch_length is None
-            else float(exported.minimum_branch_length)
-        ),
-        "mcc_statistics": None,
-        "mrhipstr_statistics": mrhipstr_statistics,
-        "missing_taxa": set(),
-    }
 
 
 def _iter_source_tree_records(

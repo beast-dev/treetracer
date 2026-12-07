@@ -219,3 +219,98 @@ def test_sdag_mrhipstr_matches_legacy_on_real_100_tree_beast_fixture(parsed_full
         legacy_tree = _legacy_mrhipstr(v3, rows, canonical_translate=tmap)
         sdag_tree = summarize_sdag_mrhipstr(v3, rows, canonical_translate=tmap)
         compare_mrhipstr_trees(legacy_tree, sdag_tree)
+
+
+@pytest.mark.integration
+def test_consensus_worker_sdag_rooted_facts_matches_sparse_legacy(
+    tmp_path, trees_path, parsed_full
+):
+    from treetracer.consensus_tree._subprocess_worker import (
+        compute_consensus_tree_worker_entry,
+    )
+    from treetracer.db.process_trees import process_nexus_trees_streaming
+    from treetracer.db.tree_manager import TreeManagerPandas
+    from treetracer.rf import rf_distance_with_sparse_snapshots_from_newick_iter
+    from treetracer.rf.rooted_facts import rooted_facts_npz_payload
+    from treetracer.rf.sparse_snapshots import sparse_snapshot_npz_payload
+
+    tmap, _, newicks = parsed_full
+    manager = TreeManagerPandas()
+    process_nexus_trees_streaming(str(trees_path), manager, file_source="test.trees")
+    manager.flush()
+    records = manager._trees[
+        [
+            "name",
+            "file_source",
+            "newick_offset",
+            "newick_length",
+            "line_offset",
+            "line_length",
+            "metadata",
+        ]
+    ].to_dict("records")
+    for rec in records:
+        for field in ("newick_offset", "newick_length", "line_offset", "line_length"):
+            rec[field] = int(rec[field])
+    full_names = [rec["name"] for rec in records]
+    translate = manager.get_translate_map("test.trees")
+    preamble = manager._source_preambles["test.trees"]
+
+    _, _, sparse = rf_distance_with_sparse_snapshots_from_newick_iter(
+        full_names, iter(newicks), [tmap], [0] * len(newicks), rooted=True
+    )
+    _, _, facts = rf_distance_with_rooted_facts_from_newick_iter(
+        full_names, iter(newicks), [tmap], [0] * len(newicks)
+    )
+    sparse_path = tmp_path / "sparse.npz"
+    facts_path = tmp_path / "facts.npz"
+    np.savez(sparse_path, **sparse_snapshot_npz_payload(sparse))
+    np.savez(facts_path, **rooted_facts_npz_payload(facts))
+
+    rows = [95, 12, 44, 3, 77, 18, 60, 2, 51, 88]
+    subset = [records[i] for i in rows]
+    common = dict(
+        matched_records=subset,
+        source_distmat="RF_TEST",
+        full_distmat_names=full_names,
+        translate_maps={"test.trees": translate},
+        source_file_paths={"test.trees": str(trees_path)},
+        source_preambles={"test.trees": preamble},
+        is_rooted=True,
+        summary_method="mrhipstr",
+    )
+    legacy_res = compute_consensus_tree_worker_entry(
+        snapshots_path=str(sparse_path), **common
+    )
+    sdag_res = compute_consensus_tree_worker_entry(
+        snapshots_path=str(facts_path), **common
+    )
+    legacy_facts_tree = _legacy_mrhipstr(
+        facts, rows, canonical_translate=translate, nexus_preamble=preamble
+    )
+
+    assert sdag_res["snapshot_input_mode"] == "rooted_facts"
+    assert sdag_res["mrhipstr_profile"]["input_mode"] == "rooted_facts"
+    assert sdag_res["mrhipstr_profile"]["clade_collection_seconds"] == 0.0
+    # Byte-exact parity with legacy MrHIPSTR on the same float32 RootedFactsSnapshot.
+    assert sdag_res["nexus_bytes"] == legacy_facts_tree.nexus_bytes
+    # Exact topology, counts, credibility, and statistics parity vs float64 source-Newick worker.
+    assert sdag_res["cols_in_consensus_tree"] == legacy_res["cols_in_consensus_tree"]
+    assert sdag_res["majority_clade_count"] == legacy_res["majority_clade_count"]
+    assert sdag_res["negative_branch_count"] == legacy_res["negative_branch_count"]
+    assert sdag_res["minimum_branch_length"] == pytest.approx(
+        legacy_res["minimum_branch_length"], rel=1e-5, abs=1e-5
+    )
+    assert sdag_res["log_clade_credibility"] == pytest.approx(
+        legacy_res["log_clade_credibility"], rel=1e-12, abs=1e-12
+    )
+    np.testing.assert_array_equal(sdag_res["counts"], legacy_res["counts"])
+    for key, expected in legacy_res["mrhipstr_statistics"].items():
+        if key == "topology_seconds":
+            assert sdag_res["mrhipstr_statistics"][key] >= 0.0
+        elif isinstance(expected, float):
+            assert sdag_res["mrhipstr_statistics"][key] == pytest.approx(
+                expected, rel=1e-12, abs=1e-12
+            )
+        else:
+            assert sdag_res["mrhipstr_statistics"][key] == expected

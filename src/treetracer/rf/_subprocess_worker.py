@@ -77,34 +77,35 @@ def compute_rf_worker_entry(
         f"is_rooted={is_rooted}, save_path={save_path!r}"
     )
 
-    # ── Read newicks from the original .trees files ────────────────────
-    # Mirrors ``TreeManagerPandas._read_newick`` exactly: open binary,
-    # seek to offset, read N bytes, decode UTF-8. One handle per source
-    # file kept open for the duration so we're not paying the open()
-    # cost per tree.
-    wlog(f"opening {len(source_file_paths)} source .trees files")
-    file_handles: Dict[str, Any] = {}
-    try:
-        for fs, path in source_file_paths.items():
-            wlog(f"  opening source file: {path!r}")
-            file_handles[fs] = open(path, "rb")
+    # ── Stream newicks lazily from the original .trees files ───────────
+    # Mirrors ``TreeManagerPandas._read_newick`` (open binary, seek, read,
+    # decode UTF-8) while yielding one tree at a time into rapidtrees instead
+    # of holding every decoded newick string in Python RAM simultaneously.
+    names = [desc["name"] for desc in tree_descriptors]
 
-        wlog(f"reading {len(tree_descriptors)} newicks from disk")
-        names: List[str] = []
-        newicks: List[str] = []
-        for desc in tree_descriptors:
-            fh = file_handles[desc["file_source"]]
-            fh.seek(desc["newick_offset"])
-            newick = fh.read(desc["newick_length"]).decode("utf-8")
-            names.append(desc["name"])
-            newicks.append(newick)
-        wlog(f"finished reading newicks; total bytes={sum(len(n) for n in newicks)}")
-    finally:
-        for fh in file_handles.values():
-            try:
-                fh.close()
-            except OSError:
-                pass
+    def _iter_newicks():
+        file_handles: Dict[str, Any] = {}
+        total_bytes = 0
+        try:
+            wlog(f"opening {len(source_file_paths)} source .trees files")
+            for fs, path in source_file_paths.items():
+                wlog(f"  opening source file: {path!r}")
+                file_handles[fs] = open(path, "rb")
+
+            wlog(f"streaming {len(tree_descriptors)} newicks from disk")
+            for desc in tree_descriptors:
+                fh = file_handles[desc["file_source"]]
+                fh.seek(desc["newick_offset"])
+                newick = fh.read(desc["newick_length"]).decode("utf-8")
+                total_bytes += len(newick)
+                yield newick
+            wlog(f"finished streaming newicks; total bytes={total_bytes}")
+        finally:
+            for fh in file_handles.values():
+                try:
+                    fh.close()
+                except OSError:
+                    pass
 
     # ── Convert per-source translate maps into the (list, indices) shape
     # rapidtrees expects ───────────────────────────────────────────────
@@ -190,12 +191,14 @@ def compute_rf_worker_entry(
         f"progress={'on' if counter is not None else 'off'}"
     )
     compute_t0 = time.time()
+    newick_stream = _iter_newicks()
     try:
         result_names, compute_elapsed, rf_details = compute_rf(
-            names, newicks, map_list, map_indices, save_path,
+            names, newick_stream, map_list, map_indices, save_path,
             is_rooted=is_rooted, progress=counter,
         )
     finally:
+        newick_stream.close()
         if stop_event is not None:
             stop_event.set()
         if writer is not None:

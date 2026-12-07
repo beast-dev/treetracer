@@ -241,3 +241,76 @@ def test_decode_buffer_avoids_copy_for_immutable_bytes_but_copies_bytearray():
     copied = _decode_buffer(raw_mut, key="k", dtype=np.dtype(np.uint8), shape=(2, 2))
     raw_mut[0] = 99
     assert int(copied[0, 0]) == 1
+
+
+def test_compute_rf_worker_entry_streams_newicks_and_closes_on_error(
+    tmp_path, monkeypatch
+):
+    import types
+    import treetracer.rf._worker as rf_worker
+    from treetracer.db.process_trees import process_nexus_trees_streaming
+    from treetracer.db.tree_manager import TreeManagerPandas
+    from treetracer.rf._subprocess_worker import compute_rf_worker_entry
+
+    trees_path = tmp_path / "stream.trees"
+    trees_path.write_text(
+        "".join(f"{t}\n" for t in TREES),
+        encoding="utf-8",
+    )
+    dm = TreeManagerPandas()
+    process_nexus_trees_streaming(str(trees_path), dm, file_source="stream.trees")
+    dm.flush()
+    descs = [
+        {
+            "name": r.name,
+            "newick_offset": int(r.newick_offset),
+            "newick_length": int(r.newick_length),
+            "file_source": r.file_source,
+            "group_name": r.group_name,
+        }
+        for r in dm._trees.itertuples(index=False)
+    ]
+    tmap = dm.get_translate_map("stream.trees")
+    save_path = tmp_path / "RF_STREAM.npy"
+
+    # 1. Real end-to-end run via streaming generator
+    res = compute_rf_worker_entry(
+        tree_descriptors=descs,
+        source_file_paths={"stream.trees": str(trees_path)},
+        translate_maps={"stream.trees": tmap},
+        save_path=str(save_path),
+        rf_name="RF_STREAM",
+        is_rooted=True,
+    )
+    assert len(res["result_names"]) == len(TREES)
+    assert save_path.exists()
+
+    # 2. Verify lazy generator + deterministic handle close on mid-stream error
+    opened_handles = []
+    real_open = open
+
+    def tracking_open(file, mode="r", *args, **kwargs):
+        fh = real_open(file, mode, *args, **kwargs)
+        if str(file) == str(trees_path) and "b" in mode:
+            opened_handles.append(fh)
+        return fh
+
+    def failing_compute_rf(names, newicks, *args, **kwargs):
+        assert isinstance(newicks, types.GeneratorType)
+        first = next(newicks)
+        assert first == TREES[0]
+        assert opened_handles and not opened_handles[-1].closed
+        raise RuntimeError("boom mid-stream")
+
+    monkeypatch.setattr("builtins.open", tracking_open)
+    monkeypatch.setattr(rf_worker, "compute_rf", failing_compute_rf)
+    with pytest.raises(RuntimeError, match="boom mid-stream"):
+        compute_rf_worker_entry(
+            tree_descriptors=descs,
+            source_file_paths={"stream.trees": str(trees_path)},
+            translate_maps={"stream.trees": tmap},
+            save_path=str(save_path),
+            rf_name="RF_STREAM",
+            is_rooted=True,
+        )
+    assert opened_handles and all(fh.closed for fh in opened_handles)

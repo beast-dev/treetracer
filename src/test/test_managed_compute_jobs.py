@@ -180,6 +180,7 @@ def test_consensus_finalizer_publishes_once_and_poll_only_replays(monkeypatch):
         selection=[["run-a", 1], ["run-b", 2]],
         tree_names=("run-a/tree-1", "run-b/tree-2"),
         coord_by_tree_name={"run-b/tree-2": ("run-b", 2)},
+        click_started_at=time.perf_counter() - 0.5,
     )
     result = {
         "nexus_bytes": b"#NEXUS\n",
@@ -261,6 +262,10 @@ def test_consensus_finalizer_publishes_once_and_poll_only_replays(monkeypatch):
         and "Best tree: run-b/tree-2 (tree number 2)" in message
         and "Number of clades with credibility > 0.5: 1 / 1 "
         "(in all trees)" in message
+        for message, _level in log_calls
+    )
+    assert any(
+        "[MCC/Between] MCC completed in " in message
         for message, _level in log_calls
     )
 
@@ -401,6 +406,12 @@ def test_consensus_finalizer_registers_synthetic_mrhipstr_without_mds_row(
         "MrHIPSTR timing profile:" in message
         and "Total View Summary click to MrHIPSTR NEXUS creation:"
         in message
+        for message, _level in log_calls
+    )
+    assert any(
+        "MrHIPSTR completed in " in message
+        and "worker 0.54s" in message
+        and "DP 0.21s" in message
         for message, _level in log_calls
     )
     assert any(

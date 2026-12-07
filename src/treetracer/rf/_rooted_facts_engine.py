@@ -1,0 +1,331 @@
+"""Representation-agnostic sDAG rooted-facts derivation engine.
+
+Provides the shared data contracts and Fibonacci open-addressing hash
+primitives used by both v3 bit-packed snapshots
+(:mod:`~treetracer.rf.rooted_facts`) and future v4 compact clade-ref snapshots.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+
+# Fixed seed for the two independent 64-bit Zobrist weight tables (128-bit hash).
+_HASH_SEED = 20251001
+
+# 64-bit Fibonacci hashing multiplier (floor(2^64 / phi)) and empty uint32 slot.
+_FIB_HASH_MULT = np.uint64(11400714819323198485)
+_EMPTY_SLOT = np.uint32(0xFFFF_FFFF)
+
+
+@dataclass(frozen=True, slots=True)
+class CladeCatalog:
+    """Representation-agnostic per-clade lookup tables (index ``n_clades`` = root)."""
+
+    sizes: np.ndarray  # uint32[n_clades + 1]
+    first: np.ndarray  # uint32[n_clades + 1] (minimum taxon index)
+    h_lo: np.ndarray   # uint64[n_clades + 1]
+    h_hi: np.ndarray   # uint64[n_clades + 1]
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedRootedFacts:
+    """Read-only heights and observed split tables returned by :func:`derive_rooted_facts`."""
+
+    node_heights: np.ndarray  # float32[n_trees, 2*n_taxa - 2]
+    root_heights: np.ndarray  # float32[n_trees]
+    split_ids: np.ndarray     # uint32[n_trees, n_taxa - 1]
+    split_table: np.ndarray   # uint32[n_observed_splits, 3]
+
+
+def zobrist_weights(
+    n_taxa: int,
+    *,
+    seed: int = _HASH_SEED,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return two independent ``uint64[n_taxa]`` Zobrist weight arrays (128-bit hash)."""
+    rng = np.random.default_rng(seed)
+    w_lo = np.frombuffer(rng.bytes(8 * n_taxa), dtype=np.uint64).copy()
+    w_hi = np.frombuffer(rng.bytes(8 * n_taxa), dtype=np.uint64).copy()
+    return w_lo, w_hi
+
+
+def _lookup_tree_right_children(
+    cand_cols: np.ndarray,
+    cand_pos: np.ndarray,
+    cand_h_lo: np.ndarray,
+    cand_h_hi: np.ndarray,
+    right_h_lo: np.ndarray,
+    right_h_hi: np.ndarray,
+    *,
+    table_buf: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Match all trees' ``n_splits`` right-child hashes via batched Fibonacci hashing.
+
+    Packs per-tree ~25% load Fibonacci tables into one flat buffer so every tree
+    in the block is inserted and probed in vectorized passes with a pass-0
+    empty-table fast path, resolving any 64-bit ``h_lo`` tie via ``h_hi``.
+    """
+    bt, n_splits = cand_cols.shape
+    bits = max(2, (n_splits * 4).bit_length())
+    cap = 1 << bits
+    mask = cap - 1
+    shift = np.uint64(64 - bits)
+    total_q = bt * n_splits
+    total_slots = bt * cap
+    slot_dtype = np.int32 if total_slots < (1 << 31) else np.intp
+
+    if table_buf is not None and table_buf.size >= total_slots:
+        table = table_buf[:total_slots]
+    else:
+        table = np.empty(total_slots, dtype=np.uint32)
+    table.fill(_EMPTY_SLOT)
+
+    fc_lo = np.ascontiguousarray(cand_h_lo).ravel()
+    fc_hi = np.ascontiguousarray(cand_h_hi).ravel()
+    fr_lo = np.ascontiguousarray(right_h_lo).ravel()
+    fr_hi = np.ascontiguousarray(right_h_hi).ravel()
+
+    base_off = np.repeat(np.arange(bt, dtype=slot_dtype) * cap, n_splits)
+    with np.errstate(over="ignore"):
+        cand_init = ((fc_lo * _FIB_HASH_MULT) >> shift).astype(slot_dtype) + base_off
+        right_init = ((fr_lo * _FIB_HASH_MULT) >> shift).astype(slot_dtype) + base_off
+
+    # Pass-0 insert into empty table (resolves ~80-90% of candidates without probing).
+    all_idx = np.arange(total_q, dtype=np.uint32)
+    table[cand_init] = all_idx
+    miss = table[cand_init] != all_idx
+    if np.any(miss):
+        rem = all_idx[miss]
+        slots = cand_init[miss]
+        tree_base = slots & ~mask
+        slots = tree_base | ((slots + 1) & mask)
+        while len(rem):
+            e_idx = np.flatnonzero(table[slots] == _EMPTY_SLOT)
+            if e_idx.size:
+                er = rem[e_idx]
+                es = slots[e_idx]
+                table[es] = er
+                won = table[es] == er
+                keep = np.ones(len(rem), dtype=np.bool_)
+                keep[e_idx[won]] = False
+                rem = rem[keep]
+                tree_base = tree_base[keep]
+                slots = tree_base | ((slots[keep] + 1) & mask)
+            else:
+                slots = tree_base | ((slots + 1) & mask)
+
+    # Pass-0 probe (resolves ~80-90% of right-child queries in one lookup).
+    cand = table[right_init]
+    if np.any(cand == _EMPTY_SLOT):
+        raise ValueError("rooted clade rows do not form binary trees")
+    ok = (fc_lo[cand] == fr_lo) & (fc_hi[cand] == fr_hi)
+    if not np.all(ok):
+        q_idx = np.flatnonzero(~ok).astype(slot_dtype)
+        q_slots = right_init[q_idx]
+        q_base = q_slots & ~mask
+        q_slots = q_base | ((q_slots + 1) & mask)
+        while q_idx.size:
+            c2 = table[q_slots]
+            if np.any(c2 == _EMPTY_SLOT):
+                raise ValueError("rooted clade rows do not form binary trees")
+            ok2 = (fc_lo[c2] == fr_lo[q_idx]) & (fc_hi[c2] == fr_hi[q_idx])
+            if np.any(ok2):
+                cand[q_idx[ok2]] = c2[ok2]
+                m2 = ~ok2
+                q_idx = q_idx[m2]
+                q_base = q_base[m2]
+                q_slots = q_base | ((q_slots[m2] + 1) & mask)
+            else:
+                q_slots = q_base | ((q_slots + 1) & mask)
+
+    return (
+        cand_cols.ravel()[cand].reshape(bt, n_splits),
+        cand_pos.ravel()[cand].reshape(bt, n_splits),
+    )
+
+
+class _SplitHashTable:
+    """Streaming Fibonacci open-addressing deduplicator for ``(parent << 32) | lo`` keys."""
+
+    def __init__(self, expected_splits: int) -> None:
+        exp = max(16, int(expected_splits))
+        bits = max(4, (exp * 3).bit_length())
+        self.cap = 1 << bits
+        self.mask = self.cap - 1
+        self.shift = np.uint64(64 - bits)
+        self.table = np.full(self.cap, _EMPTY_SLOT, dtype=np.uint32)
+        self.uniq_keys = np.empty(exp, dtype=np.uint64)
+        self.uniq_hi = np.empty(exp, dtype=np.uint32)
+        self.n_found = 0
+
+    def _ensure_uniq_cap(self, need: int) -> None:
+        if need <= self.uniq_keys.size:
+            return
+        new_cap = max(need, self.uniq_keys.size * 2)
+        new_keys = np.empty(new_cap, dtype=np.uint64)
+        new_hi = np.empty(new_cap, dtype=np.uint32)
+        if self.n_found:
+            new_keys[: self.n_found] = self.uniq_keys[: self.n_found]
+            new_hi[: self.n_found] = self.uniq_hi[: self.n_found]
+        self.uniq_keys = new_keys
+        self.uniq_hi = new_hi
+
+    def _rehash(self, new_cap: int) -> None:
+        bits = new_cap.bit_length() - 1
+        mask = new_cap - 1
+        shift = np.uint64(64 - bits)
+        table = np.full(new_cap, _EMPTY_SLOT, dtype=np.uint32)
+        if self.n_found:
+            uk = self.uniq_keys[: self.n_found]
+            all_ids = np.arange(self.n_found, dtype=np.uint32)
+            with np.errstate(over="ignore"):
+                init_slots = ((uk * _FIB_HASH_MULT) >> shift).astype(np.intp)
+            table[init_slots] = all_ids
+            miss = table[init_slots] != all_ids
+            if np.any(miss):
+                rem = all_ids[miss]
+                slots = (init_slots[miss] + 1) & mask
+                while len(rem):
+                    e_idx = np.flatnonzero(table[slots] == _EMPTY_SLOT)
+                    if e_idx.size:
+                        er = rem[e_idx]
+                        es = slots[e_idx]
+                        table[es] = er
+                        won = table[es] == er
+                        keep = np.ones(len(rem), dtype=np.bool_)
+                        keep[e_idx[won]] = False
+                        rem = rem[keep]
+                        slots = (slots[keep] + 1) & mask
+                    else:
+                        slots = (slots + 1) & mask
+        self.table = table
+        self.cap = new_cap
+        self.mask = mask
+        self.shift = shift
+
+    def insert_block(
+        self,
+        keys: np.ndarray,
+        hi: np.ndarray,
+        *,
+        out: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Intern ``keys`` and verify matching ``hi``, returning ``uint32`` split IDs."""
+        n = len(keys)
+        if out is None:
+            out = np.empty(n, dtype=np.uint32)
+        pos = 0
+        while pos < n:
+            sub = min(n - pos, max(65_536, min(2_000_000, self.cap // 4)))
+            if (self.n_found + sub) * 2 > self.cap:
+                new_cap = self.cap
+                while (self.n_found + sub) * 2 > new_cap:
+                    new_cap <<= 1
+                self._rehash(new_cap)
+
+            ck = keys[pos : pos + sub]
+            ch = hi[pos : pos + sub]
+            out_slice = out[pos : pos + sub]
+            with np.errstate(over="ignore"):
+                slots = ((ck * _FIB_HASH_MULT) >> self.shift).astype(np.intp)
+
+            table = self.table
+            mask = self.mask
+
+            # Pass-0 hit fast path when table already holds splits.
+            if self.n_found:
+                cur = table[slots]
+                empty = cur == _EMPTY_SLOT
+                safe_cur = np.where(empty, 0, cur)
+                hit = (~empty) & (self.uniq_keys[safe_cur] == ck)
+                if np.any(hit):
+                    hit_sids = cur[hit]
+                    if np.any(self.uniq_hi[hit_sids] != ch[hit]):
+                        raise ValueError(
+                            "rooted clade rows do not form binary trees"
+                        )
+                    out_slice[hit] = hit_sids
+                    if np.all(hit):
+                        pos += sub
+                        continue
+                    rem = np.flatnonzero(~hit).astype(np.uint32)
+                    slots = (slots[rem] + (~empty[rem])) & mask
+                else:
+                    rem = np.arange(sub, dtype=np.uint32)
+            else:
+                rem = np.arange(sub, dtype=np.uint32)
+
+            while len(rem):
+                cur = table[slots]
+                empty = cur == _EMPTY_SLOT
+                e_idx = np.flatnonzero(empty)
+                has_empty = e_idx.size > 0
+                has_occ = e_idx.size < rem.size
+
+                keep = np.ones(len(rem), dtype=np.bool_)
+                advance = np.zeros(len(rem), dtype=np.bool_)
+
+                if has_occ:
+                    o_idx = np.flatnonzero(~empty)
+                    o_rem = rem[o_idx]
+                    o_sid = cur[o_idx]
+                    matched = self.uniq_keys[o_sid] == ck[o_rem]
+                    m_sub = np.flatnonzero(matched)
+                    if m_sub.size:
+                        m_idx = o_idx[m_sub]
+                        m_rem = o_rem[m_sub]
+                        m_sid = o_sid[m_sub]
+                        if np.any(self.uniq_hi[m_sid] != ch[m_rem]):
+                            raise ValueError(
+                                "rooted clade rows do not form binary trees"
+                            )
+                        out_slice[m_rem] = m_sid
+                        keep[m_idx] = False
+                    if m_sub.size < o_idx.size:
+                        advance[o_idx[~matched]] = True
+
+                if has_empty:
+                    e_rem = rem[e_idx]
+                    e_slots = slots[e_idx]
+                    table[e_slots] = e_rem
+                    won = table[e_slots] == e_rem
+                    w_idx = e_idx[won]
+                    w_rem = e_rem[won]
+                    w_slots = e_slots[won]
+                    nw = len(w_rem)
+                    if self.n_found + nw >= int(_EMPTY_SLOT):
+                        raise ValueError(
+                            "rooted facts support fewer than 2^32 - 1 observed splits"
+                        )
+                    self._ensure_uniq_cap(self.n_found + nw)
+                    new_ids = np.arange(
+                        self.n_found, self.n_found + nw, dtype=np.uint32
+                    )
+                    table[w_slots] = new_ids
+                    self.uniq_keys[self.n_found : self.n_found + nw] = ck[w_rem]
+                    self.uniq_hi[self.n_found : self.n_found + nw] = ch[w_rem]
+                    out_slice[w_rem] = new_ids
+                    self.n_found += nw
+                    keep[w_idx] = False
+                    # Empty-slot losers keep advance=False so the next iteration
+                    # re-checks the newly filled slot (deduplicating same-chunk ties).
+
+                rem = rem[keep]
+                slots = (slots[keep] + advance[keep]) & mask
+
+            pos += sub
+        return out
+
+    def to_split_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        uk = self.uniq_keys[: self.n_found]
+        parents = (uk >> np.uint64(32)).astype(np.uint32)
+        lo = (uk & np.uint64(0xFFFF_FFFF)).astype(np.uint32)
+        hi = self.uniq_hi[: self.n_found]
+        return parents, lo, hi
+
+    def to_split_table(self) -> np.ndarray:
+        parents, lo, hi = self.to_split_arrays()
+        return np.column_stack([parents, lo, hi])

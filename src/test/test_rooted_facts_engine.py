@@ -11,6 +11,7 @@ from treetracer.rf._rooted_facts_engine import (
     CladeCatalog,
     _SplitHashTable,
     _check_split_arrays_invariants,
+    _default_worker_count,
     _derive_block_arrays,
     _lookup_tree_right_children,
     derive_rooted_facts,
@@ -155,7 +156,7 @@ def test_derive_rooted_facts_deduplicates_splits_and_returns_readonly_arrays():
     cols = np.array([[0, 1, 2, 3], [0, 1, 2, 3]], dtype=np.uint32)
     lens = np.array([[1.0, 2.0, 4.0, 3.0], [2.0, 1.0, 3.0, 2.0]], dtype=np.float32)
 
-    derived = derive_rooted_facts(cols, lens, 4, lambda: cat)
+    derived = derive_rooted_facts(cols, lens, 4, lambda _ex, _w: cat)
 
     assert len(derived.split_table) == 2
     assert np.all(derived.split_ids[:, 1:] > derived.split_ids[:, :-1])
@@ -245,3 +246,33 @@ def test_singletons_prefix_fast_path_matches_general_fallback():
     np.testing.assert_array_equal(perm.node_heights[:, ::-1], ref.node_heights)
     np.testing.assert_array_equal(perm.split_ids, ref.split_ids)
     np.testing.assert_array_equal(perm.split_table, ref.split_table)
+
+
+def test_default_worker_count_policy():
+    assert _default_worker_count(100, 100, cpu_count=16) == 1
+    assert _default_worker_count(500_000, 100_000, cpu_count=2) == 1
+    assert _default_worker_count(500_000, 100_000, cpu_count=4) == 2
+    assert _default_worker_count(500_000, 100_000, cpu_count=6) == 4
+    assert _default_worker_count(500_000, 100_000, cpu_count=16) == 4
+    assert _default_worker_count(500_000, 5_000_000, cpu_count=16) == 2
+
+
+def test_multithreaded_rooted_facts_matches_single_threaded_bit_for_bit(monkeypatch):
+    _, _, snap = rf_distance_with_sparse_snapshots_from_newick_iter(
+        list(BINARY_NAMES),
+        iter(BINARY_TREES),
+        [{}],
+        [0] * len(BINARY_TREES),
+        rooted=True,
+        lengths=True,
+    )
+    monkeypatch.setattr(eng, "_BLOCK_ENTRIES", 1)
+    seq = rooted_facts_from_sparse(snap)
+
+    monkeypatch.setattr(eng, "_PARALLEL_MIN_ENTRIES", 1)
+    par = rooted_facts_from_sparse(snap)
+
+    np.testing.assert_array_equal(par.node_heights, seq.node_heights)
+    np.testing.assert_array_equal(par.root_heights, seq.root_heights)
+    np.testing.assert_array_equal(par.split_ids, seq.split_ids)
+    np.testing.assert_array_equal(par.split_table, seq.split_table)

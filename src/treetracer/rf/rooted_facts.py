@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -82,6 +83,9 @@ _PACKED_LUT_CHUNK_BYTES = 2 << 20
 def _catalog_from_packed_clades(
     packed_clades: np.ndarray,
     n_taxa: int,
+    *,
+    executor: ThreadPoolExecutor | None = None,
+    n_workers: int = 1,
 ) -> CladeCatalog:
     """Build a :class:`CladeCatalog` from bit-packed clade rows in L2-sized chunks."""
     n_clades, n_bytes = packed_clades.shape
@@ -120,17 +124,29 @@ def _catalog_from_packed_clades(
     chunk_rows = max(
         1, min(16_384, _PACKED_LUT_CHUNK_BYTES // max(1, n_bytes * 8))
     )
-    for r0 in range(0, n_clades, chunk_rows):
-        r1 = min(r0 + chunk_rows, n_clades)
-        chunk = packed_clades[r0:r1]
-        sizes[r0:r1] = np.bitwise_count(chunk).sum(axis=1, dtype=np.uint32)
-        fb = np.argmax(chunk != 0, axis=1)
-        first[r0:r1] = (
-            (8 * fb).astype(np.uint32)
-            + lowest_bit[chunk[np.arange(r1 - r0), fb]]
-        )
-        np.bitwise_xor.reduce(lut_lo[col_idx, chunk], axis=1, out=h_lo[r0:r1])
-        np.bitwise_xor.reduce(lut_hi[col_idx, chunk], axis=1, out=h_hi[r0:r1])
+
+    def _fill_range(bounds: tuple[int, int]) -> None:
+        r_start, r_end = bounds
+        for r0 in range(r_start, r_end, chunk_rows):
+            r1 = min(r0 + chunk_rows, r_end)
+            chunk = packed_clades[r0:r1]
+            sizes[r0:r1] = np.bitwise_count(chunk).sum(axis=1, dtype=np.uint32)
+            fb = np.argmax(chunk != 0, axis=1)
+            first[r0:r1] = (
+                (8 * fb).astype(np.uint32)
+                + lowest_bit[chunk[np.arange(r1 - r0), fb]]
+            )
+            np.bitwise_xor.reduce(lut_lo[col_idx, chunk], axis=1, out=h_lo[r0:r1])
+            np.bitwise_xor.reduce(lut_hi[col_idx, chunk], axis=1, out=h_hi[r0:r1])
+
+    if executor is None or n_workers <= 1 or n_clades < 8_192:
+        _fill_range((0, n_clades))
+    else:
+        span = (n_clades + n_workers - 1) // n_workers
+        ranges = [
+            (s, min(s + span, n_clades)) for s in range(0, n_clades, span)
+        ]
+        list(executor.map(_fill_range, ranges))
 
     return CladeCatalog(sizes=sizes, first=first, h_lo=h_lo, h_hi=h_hi)
 
@@ -174,7 +190,12 @@ def rooted_facts_from_sparse(sparse: SparseSnapshot) -> RootedFactsSnapshot:
         columns,
         lengths,
         n_clades,
-        lambda: _catalog_from_packed_clades(sparse.packed_clades, n_taxa),
+        lambda executor, n_workers: _catalog_from_packed_clades(
+            sparse.packed_clades,
+            n_taxa,
+            executor=executor,
+            n_workers=n_workers,
+        ),
     )
     if columns.flags.writeable:
         columns.setflags(write=False)

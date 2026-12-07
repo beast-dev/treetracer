@@ -12,12 +12,17 @@ v4 compact clade-ref snapshots share this engine, supplying only a four-array
   ``(parent << 32) | lo`` keys (supporting up to ``2^32 - 1`` clades) and
   verified in ``O(S)`` via exact cardinality + 128-bit XOR + ``min_leaf``
   invariants.
+- Large inputs share one core-aware ``ThreadPoolExecutor`` (capped at 4
+  threads, or 2 above 4M clades where random catalog gathers saturate memory
+  bandwidth).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import os
 import threading
 
 import numpy as np
@@ -33,6 +38,11 @@ _EMPTY_SLOT = np.uint32(0xFFFF_FFFF)
 
 # Trees are derived in L2-friendly blocks (~512K clade entries).
 _BLOCK_ENTRIES = 1 << 19
+
+# Threading thresholds: keep small jobs single-threaded and cap huge (>4M clades)
+# catalogs at 2 threads where random catalog gathers saturate memory bandwidth.
+_PARALLEL_MIN_ENTRIES = 200_000
+_LARGE_CATALOG_CLADES = 4_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +75,27 @@ def zobrist_weights(
     w_lo = np.frombuffer(rng.bytes(8 * n_taxa), dtype=np.uint64).copy()
     w_hi = np.frombuffer(rng.bytes(8 * n_taxa), dtype=np.uint64).copy()
     return w_lo, w_hi
+
+
+def _default_worker_count(
+    n_entries: int,
+    n_clades: int,
+    *,
+    cpu_count: int | None = None,
+) -> int:
+    """Choose worker threads from core count: <4 -> 1, 4-5 -> 2, 6+ -> 4 (cap 2 if >4M clades)."""
+    if n_entries < _PARALLEL_MIN_ENTRIES:
+        return 1
+    cores = (os.cpu_count() or 1) if cpu_count is None else cpu_count
+    if cores >= 6:
+        workers = 4
+    elif cores >= 4:
+        workers = 2
+    else:
+        workers = 1
+    if n_clades > _LARGE_CATALOG_CLADES:
+        workers = min(workers, 2)
+    return workers
 
 
 def _lookup_tree_right_children(
@@ -529,38 +560,55 @@ def _check_split_arrays_invariants(
     parents: np.ndarray,
     left: np.ndarray,
     right: np.ndarray,
+    *,
+    executor: ThreadPoolExecutor | None = None,
+    n_workers: int = 1,
 ) -> None:
     """Verify every observed split in O(S) using size, 128-bit XOR, and min_leaf."""
-    if np.any(left >= right):
-        raise ValueError("rooted clade rows do not form binary trees")
-    if np.any(catalog.sizes[left] + catalog.sizes[right] != catalog.sizes[parents]):
-        raise ValueError("rooted clade rows do not form binary trees")
-    if np.any(
-        (catalog.h_lo[left] ^ catalog.h_lo[right]) != catalog.h_lo[parents]
-    ) or np.any(
-        (catalog.h_hi[left] ^ catalog.h_hi[right]) != catalog.h_hi[parents]
-    ):
-        raise ValueError("rooted clade rows do not form binary trees")
-    if np.any(
-        np.minimum(catalog.first[left], catalog.first[right])
-        != catalog.first[parents]
-    ):
-        raise ValueError("rooted clade rows do not form binary trees")
+
+    def _check_slice(sl: slice) -> None:
+        ps = parents[sl]
+        ls = left[sl]
+        rs = right[sl]
+        if np.any(ls >= rs):
+            raise ValueError("rooted clade rows do not form binary trees")
+        if np.any(catalog.sizes[ls] + catalog.sizes[rs] != catalog.sizes[ps]):
+            raise ValueError("rooted clade rows do not form binary trees")
+        if np.any((catalog.h_lo[ls] ^ catalog.h_lo[rs]) != catalog.h_lo[ps]) or np.any(
+            (catalog.h_hi[ls] ^ catalog.h_hi[rs]) != catalog.h_hi[ps]
+        ):
+            raise ValueError("rooted clade rows do not form binary trees")
+        if np.any(
+            np.minimum(catalog.first[ls], catalog.first[rs]) != catalog.first[ps]
+        ):
+            raise ValueError("rooted clade rows do not form binary trees")
+
+    n_splits = len(parents)
+    if executor is None or n_workers <= 1 or n_splits < 65_536:
+        _check_slice(slice(0, n_splits))
+    else:
+        chunk = max(1, (n_splits + n_workers - 1) // n_workers)
+        slices = [
+            slice(i, min(i + chunk, n_splits)) for i in range(0, n_splits, chunk)
+        ]
+        list(executor.map(_check_slice, slices))
 
 
 def derive_rooted_facts(
     columns: np.ndarray,
     lengths: np.ndarray,
     n_clades: int,
-    build_catalog: Callable[[], CladeCatalog],
+    build_catalog: Callable[[ThreadPoolExecutor | None, int], CladeCatalog],
 ) -> DerivedRootedFacts:
-    """Derive heights and deduplicated binary splits from clade rows and a catalog.
+    """Derive heights and deduplicated binary splits using a shared worker pool.
 
     Args:
         columns: ``uint32[n_trees, 2*n_taxa - 2]`` clade column matrix.
         lengths: ``float32[n_trees, 2*n_taxa - 2]`` branch lengths above each clade.
         n_clades: Number of non-root clades (root sentinel is ``n_clades``).
-        build_catalog: Callable returning the representation's :class:`CladeCatalog`.
+        build_catalog: Callable ``(executor, n_workers) -> CladeCatalog``
+            supplied by the clade-representation adapter (packed bitsets or
+            ``CladeRefTable``).
     """
     n_trees, width = columns.shape
     n_taxa = width // 2 + 1
@@ -568,6 +616,7 @@ def derive_rooted_facts(
     if n_clades >= (1 << 32) - 1:
         raise ValueError("rooted facts support fewer than 2^32 - 1 clades")
 
+    n_workers = _default_worker_count(n_trees * width, n_clades)
     step = max(1, _BLOCK_ENTRIES // width)
     blocks = [
         slice(start, min(start + step, n_trees))
@@ -582,42 +631,77 @@ def derive_rooted_facts(
     split_ht = _SplitHashTable(expected_splits)
     tls = threading.local()
 
-    catalog = build_catalog()
+    def _run_pipeline(
+        executor: ThreadPoolExecutor | None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        catalog = build_catalog(executor, n_workers)
 
-    # Verify columns 0..n_taxa-1 really are the singleton tips 0..n_taxa-1
-    # in taxon order before taking the prefix fast path (holds for v4
-    # CladeRefTable; safely falls back on arbitrary column orderings).
-    singletons_prefix = bool(
-        n_clades >= n_taxa
-        and np.all(catalog.sizes[:n_taxa] == 1)
-        and np.all(
-            catalog.first[:n_taxa]
-            == np.arange(n_taxa, dtype=catalog.first.dtype)
+        # Verify columns 0..n_taxa-1 really are the singleton tips 0..n_taxa-1
+        # in taxon order before taking the prefix fast path (holds for v4
+        # CladeRefTable; safely falls back on arbitrary column orderings).
+        singletons_prefix = bool(
+            n_clades >= n_taxa
+            and np.all(catalog.sizes[:n_taxa] == 1)
+            and np.all(
+                catalog.first[:n_taxa]
+                == np.arange(n_taxa, dtype=catalog.first.dtype)
+            )
+            and np.all(columns[:, :n_taxa] == np.arange(n_taxa, dtype=columns.dtype))
         )
-        and np.all(columns[:, :n_taxa] == np.arange(n_taxa, dtype=columns.dtype))
-    )
 
-    for rows in blocks:
-        pk, hi = _derive_block_arrays(
-            columns[rows],
-            lengths[rows],
-            catalog,
-            n_clades,
-            node_heights[rows],
-            root_heights[rows],
-            singletons_prefix=singletons_prefix,
-            tls=tls,
+        def _work(rows: slice) -> tuple[slice, np.ndarray, np.ndarray]:
+            pk, hi = _derive_block_arrays(
+                columns[rows],
+                lengths[rows],
+                catalog,
+                n_clades,
+                node_heights[rows],
+                root_heights[rows],
+                singletons_prefix=singletons_prefix,
+                tls=tls,
+            )
+            return rows, pk, hi
+
+        if executor is None or len(blocks) <= 1:
+            for rows in blocks:
+                _, pk, hi = _work(rows)
+                split_ht.insert_block(pk, hi, out=split_ids[rows].ravel())
+                split_ids[rows].sort(axis=1)
+        else:
+            # Bounded submission window caps peak intermediate memory.
+            window = min(len(blocks), 2 * n_workers)
+            it_blocks = iter(blocks)
+            pending = [executor.submit(_work, next(it_blocks)) for _ in range(window)]
+            sort_futs = []
+            while pending:
+                fut = pending.pop(0)
+                rows, pk, hi = fut.result()
+                try:
+                    pending.append(executor.submit(_work, next(it_blocks)))
+                except StopIteration:
+                    pass
+                split_ht.insert_block(pk, hi, out=split_ids[rows].ravel())
+                del pk, hi
+                sort_futs.append(executor.submit(split_ids[rows].sort, axis=1))
+            for sf in sort_futs:
+                sf.result()
+
+        if not (
+            np.all(np.isfinite(node_heights)) and np.all(np.isfinite(root_heights))
+        ):
+            raise ValueError("rooted facts need finite float32 heights")
+
+        parents, lo_arr, hi_arr = split_ht.to_split_arrays()
+        _check_split_arrays_invariants(
+            catalog, parents, lo_arr, hi_arr, executor=executor, n_workers=n_workers
         )
-        split_ht.insert_block(pk, hi, out=split_ids[rows].ravel())
-        split_ids[rows].sort(axis=1)
+        return parents, lo_arr, hi_arr
 
-    if not (
-        np.all(np.isfinite(node_heights)) and np.all(np.isfinite(root_heights))
-    ):
-        raise ValueError("rooted facts need finite float32 heights")
-
-    parents, lo_arr, hi_arr = split_ht.to_split_arrays()
-    _check_split_arrays_invariants(catalog, parents, lo_arr, hi_arr)
+    if n_workers > 1:
+        with ThreadPoolExecutor(max_workers=n_workers) as ex:
+            parents, lo_arr, hi_arr = _run_pipeline(ex)
+    else:
+        parents, lo_arr, hi_arr = _run_pipeline(None)
 
     del split_ht
     split_table = np.column_stack([parents, lo_arr, hi_arr])

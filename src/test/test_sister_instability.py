@@ -7,6 +7,7 @@ import pytest
 
 from treetracer.clade_freq.sister_instability import (
     CladeBackend,
+    _packed_intersections,
     _pairwise_jaccard,
     compute_sister_instability,
     compute_sister_instability_from_arrays,
@@ -456,3 +457,32 @@ def test_custom_backend_swap_parity():
         for field in ("d_sis", "r2_sis", "instab_1", "instab_2", "combined_instability", "n_eff_1", "n_eff_2", "n_eff_comb", "p_cherry_1", "p_cherry_2"):
             assert r_c[field] == pytest.approx(r_p[field], abs=1e-12)
         assert (r_c["top_sister_1"], r_c["top_sister_2"]) == (r_p["top_sister_1"], r_p["top_sister_2"])
+
+
+def test_packed_intersections_odd_widths_and_sparsity():
+    """Packed intersections match exact dense dot product across odd widths and sparsity regimes."""
+    rng = np.random.default_rng(20261207)
+    for n_taxa in (5, 8, 56, 57, 64, 65, 73, 128, 130):
+        for sparsity in (0.05, 0.5, 1.0):
+            k = 24
+            bits = np.zeros((k, n_taxa), dtype=np.uint8)
+            if sparsity == 0.05:
+                for r in range(k):
+                    bits[r, rng.choice(n_taxa, size=max(2, n_taxa // 16), replace=False)] = 1
+            elif sparsity == 0.5:
+                half_t = max(2, n_taxa // 2)
+                bits[:, :half_t] = rng.integers(0, 2, size=(k, half_t), dtype=np.uint8)
+                bits[:, 0] = 1
+            else:
+                bits = rng.integers(0, 2, size=(k, n_taxa), dtype=np.uint8)
+                bits[:, 0] = 1
+            packed = np.packbits(bits, axis=1, bitorder="little")
+            expected = bits.astype(np.float64) @ bits.astype(np.float64).T
+            np.testing.assert_allclose(
+                _packed_intersections(packed, n_taxa, packed_threshold=100),
+                expected, atol=0.0, rtol=0.0,
+            )
+            np.testing.assert_allclose(
+                _packed_intersections(packed, n_taxa, packed_threshold=0),
+                expected, atol=0.0, rtol=0.0,
+            )

@@ -21,15 +21,18 @@ from ..rf.rooted_facts import (
 )
 
 
-_PACKED_JACCARD_THRESHOLD = 256
+_PACKED_JACCARD_THRESHOLD = 16
+_SPARSE_BIT_RATIO = 5
 _BINCOUNT_CHUNK_ROWS = 64
 _POPCOUNT_CHUNK_ROWS = 4096
 
-# Lowest set bit (0..7) per uint8 byte under RapidTrees' little-bit-order packing.
+# Lowest set bit (0..7) and bit-population lookup tables for little-bit-order bytes.
 _LOWEST_BIT = np.array(
     [0 if v == 0 else (v & -v).bit_length() - 1 for v in range(256)],
     dtype=np.int32,
 )
+_BYTE_POPCOUNT = np.bitwise_count(np.arange(256, dtype=np.uint8)).astype(np.int32)
+_BIT_MASK = np.uint8(1) << np.arange(8, dtype=np.uint8)
 
 _TSV_COLUMNS = (
     "taxon", "d_sis", "r2_sis", "n_eff_1", "n_eff_2", "n_eff_comb",
@@ -231,6 +234,36 @@ def _u64_popcount_rows(packed_2d: np.ndarray) -> np.ndarray:
     return out
 
 
+def _packed_active_or_bytes(int_sub: np.ndarray) -> np.ndarray:
+    """Bitwise OR across rows of contiguous ``uint8[k, B]`` via uint64 SIMD."""
+    b = int_sub.shape[1]
+    b64 = (b // 8) * 8
+    if b64:
+        or_bytes = np.bitwise_or.reduce(
+            int_sub[:, :b64].view(np.uint64), axis=0
+        ).view(np.uint8)
+        if b64 < b:
+            or_bytes = np.concatenate(
+                [or_bytes, np.bitwise_or.reduce(int_sub[:, b64:], axis=0)]
+            )
+        return or_bytes
+    return np.bitwise_or.reduce(int_sub, axis=0)
+
+
+def _extract_bits(
+    packed_rows: np.ndarray,
+    byte_cols: np.ndarray,
+    bit_idx: np.ndarray,
+    dtype: type[np.floating[Any]],
+) -> np.ndarray:
+    """Gather selected bit positions from ``uint8[k, B]`` into 0/1 ``dtype``."""
+    tmp = packed_rows[:, byte_cols]
+    tmp &= _BIT_MASK[bit_idx]
+    bview = tmp.view(np.bool_)
+    np.not_equal(tmp, 0, out=bview)
+    return bview.astype(dtype)
+
+
 def _packed_intersections(
     int_sub: np.ndarray,
     n_taxa: int,
@@ -238,13 +271,39 @@ def _packed_intersections(
     packed_threshold: int = _PACKED_JACCARD_THRESHOLD,
 ) -> np.ndarray:
     """Exact ``float64[k, k]`` pairwise leaf intersections on packed clade rows."""
-    if len(int_sub) <= packed_threshold:
-        return np.bitwise_count(int_sub[:, None, :] & int_sub[None, :, :]).sum(
+    k, b = int_sub.shape
+    or_bytes = _packed_active_or_bytes(int_sub)
+    nz_bytes = np.flatnonzero(or_bytes)
+    b_act = len(nz_bytes)
+    if b_act == 0:
+        return np.zeros((k, k), dtype=np.float64)
+
+    if k <= packed_threshold:
+        compact = np.ascontiguousarray(int_sub[:, nz_bytes])
+        pad = (-b_act) & 7
+        if pad:
+            buf = np.zeros((k, b_act + pad), dtype=np.uint8)
+            buf[:, :b_act] = compact
+            u64 = buf.view(np.uint64)
+        else:
+            u64 = compact.view(np.uint64)
+        return np.bitwise_count(u64[:, None, :] & u64[None, :, :]).sum(
             axis=2, dtype=np.float64
         )
-    unpacked = np.unpackbits(int_sub, axis=1, bitorder="little")[
-        :, :n_taxa
-    ].astype(np.float32)
+
+    or_masks = or_bytes[nz_bytes]
+    m_act = int(_BYTE_POPCOUNT[or_masks].sum())
+    if m_act <= _SPARSE_BIT_RATIO * b_act:
+        act = np.flatnonzero(np.unpackbits(or_masks, bitorder="little"))
+        unpacked = _extract_bits(int_sub, nz_bytes[act >> 3], act & 7, np.float32)
+    elif b_act == b:
+        unpacked = np.unpackbits(int_sub, axis=1, bitorder="little")[
+            :, :n_taxa
+        ].astype(np.float32)
+    else:
+        unpacked = np.unpackbits(
+            int_sub[:, nz_bytes], axis=1, bitorder="little"
+        ).astype(np.float32)
     return (unpacked @ unpacked.T).astype(np.float64)
 
 

@@ -264,34 +264,8 @@ def compute_consensus_tree_worker_entry(
     mrhipstr_result = None
     try:
         rooted_facts = None
-        from ..rf.sparse_snapshots import (
-            snapshot_has_generic_sparse_snapshot,
-            sparse_snapshot_from_npz,
-        )
-
-        try:
-            sparse_presence = sparse_snapshot_from_npz(snap)
-        except KeyError as exc:
-            raise ValueError(
-                f"{method} requires a sparse RF snapshot; recompute the RF "
-                "matrix with RapidTrees 0.13.0 or newer"
-            ) from exc
-        sparse_presence_mode = (
-            "sparse"
-            if snapshot_has_generic_sparse_snapshot(snap)
-            else "rooted_facts"
-        )
-        if sparse_presence.tree_names != tuple(full_distmat_names):
-            raise ValueError(
-                "persisted sparse-snapshot tree names disagree with "
-                "the RF registry ordering"
-            )
-        if sparse_presence.rooted != bool(is_rooted):
-            raise ValueError(
-                "persisted sparse-snapshot rooting mode disagrees "
-                "with the RF registry"
-            )
-
+        sparse_presence = None
+        sparse_presence_mode = "rooted_facts"
         if method == "mrhipstr":
             from ..rf.rooted_facts import (
                 rooted_facts_from_npz,
@@ -305,6 +279,35 @@ def compute_consensus_tree_worker_entry(
                         "persisted rooted-facts tree names disagree with the "
                         "RF registry ordering"
                     )
+
+        if rooted_facts is None:
+            from ..rf.sparse_snapshots import (
+                snapshot_has_generic_sparse_snapshot,
+                sparse_snapshot_from_npz,
+            )
+
+            try:
+                sparse_presence = sparse_snapshot_from_npz(snap)
+            except KeyError as exc:
+                raise ValueError(
+                    f"{method} requires a sparse RF snapshot; recompute the RF "
+                    "matrix with RapidTrees 0.13.0 or newer"
+                ) from exc
+            sparse_presence_mode = (
+                "sparse"
+                if snapshot_has_generic_sparse_snapshot(snap)
+                else "rooted_facts"
+            )
+            if sparse_presence.tree_names != tuple(full_distmat_names):
+                raise ValueError(
+                    "persisted sparse-snapshot tree names disagree with "
+                    "the RF registry ordering"
+                )
+            if sparse_presence.rooted != bool(is_rooted):
+                raise ValueError(
+                    "persisted sparse-snapshot rooting mode disagrees "
+                    "with the RF registry"
+                )
         name_to_idx = {
             name: index for index, name in enumerate(full_distmat_names)
         }

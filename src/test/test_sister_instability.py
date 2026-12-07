@@ -566,3 +566,80 @@ def test_format_top_sisters_tie_break_parity():
     for probs in cases:
         s = sisters[: len(probs)] if probs is not None else sisters
         assert _format_top_sisters(s, probs, sizes=sizes) == _ref_format(s, probs, sizes)
+
+
+def test_real_trees_end_to_end_uncompressed_parity(parsed_full):
+    """Full optimized pipeline matches an uncompressed dense reference on 100 real BEAST trees."""
+    tmap, names, newicks = parsed_full
+    _, _, facts = rf_distance_with_rooted_facts_from_newick_iter(
+        names, iter(newicks), [tmap], [0] * len(names),
+    )
+    half = facts.n_trees // 2
+    r1 = list(range(0, half))
+    r2 = list(range(half, facts.n_trees))
+    counts = np.bincount(facts.clade_columns.ravel(), minlength=facts.n_clades)
+    cons_cols = np.argsort(-counts)[: min(2 * facts.n_taxa, facts.n_clades)].tolist()
+
+    # Independent uncompressed dense reference backend (no bit-packing or cherry-block shortcuts).
+    bits = np.unpackbits(facts.packed_clades, axis=1, bitorder="little")[:, : facts.n_taxa]
+    dense_sizes = bits.sum(axis=1, dtype=np.int32)
+
+    def _dense_tip_map(_split_table):
+        out = np.full(facts.n_clades, -1, dtype=np.int32)
+        tips = np.flatnonzero(dense_sizes == 1)
+        out[tips] = np.argmax(bits[tips], axis=1).astype(np.int32)
+        return out
+
+    def _dense_quads(sisters, _s_arr, _col_to_taxon, query_cols):
+        sub = bits[sisters].astype(np.float64)
+        inter = sub @ sub.T
+        s = dense_sizes[sisters].astype(np.float64)
+        union = s[:, None] + s[None, :] - inter
+        j = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
+        return np.einsum("ij,ij->j", query_cols, j @ query_cols)
+
+    ref_backend = CladeBackend(
+        n_clades=facts.n_clades,
+        n_taxa=facts.n_taxa,
+        tip_taxon_map=_dense_tip_map,
+        clade_sizes=lambda cols: dense_sizes[cols],
+        jaccard_quadratic_forms=_dense_quads,
+    )
+
+    cm_opt, tips_opt = compute_sister_instability_from_arrays(
+        packed_clades=facts.packed_clades,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=r1,
+        row_indices_2=r2,
+        clade_columns=cons_cols,
+    )
+    cm_ref, tips_ref = compute_sister_instability(
+        backend=ref_backend,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=r1,
+        row_indices_2=r2,
+        clade_columns=cons_cols,
+    )
+
+    assert len(tips_opt) == facts.n_taxa
+    assert set(cm_opt) == set(cm_ref)
+    for col in cm_ref:
+        for field in ("clade_instability", "instab_1", "instab_2", "d_sis", "r2_sis", "n_eff_comb", "n_eff_1", "n_eff_2"):
+            _assert_opt_approx(getattr(cm_opt[col], field), getattr(cm_ref[col], field))
+
+    by_opt = {r["taxon"]: r for r in tips_opt}
+    by_ref = {r["taxon"]: r for r in tips_ref}
+    assert set(by_opt) == set(by_ref)
+    for taxon, r_r in by_ref.items():
+        r_o = by_opt[taxon]
+        for field in ("d_sis", "r2_sis", "instab_1", "instab_2", "combined_instability", "n_eff_1", "n_eff_2", "n_eff_comb", "p_cherry_1", "p_cherry_2"):
+            assert r_o[field] == pytest.approx(r_r[field], abs=1e-12)
+        assert (r_o["top_sister_1"], r_o["top_sister_2"]) == (r_r["top_sister_1"], r_r["top_sister_2"])
+    # Verify output list ordering matches its documented sort key.
+    assert tips_opt == sorted(
+        tips_opt, key=lambda r: (-r["d_sis"], -r["combined_instability"], r["taxon"])
+    )

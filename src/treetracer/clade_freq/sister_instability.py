@@ -1,11 +1,13 @@
 """Unified clade- and tip-level Sister-Clade Jaccard Instability.
 
-Pure-NumPy engine over TreeTracer's v3 ``RootedFactsSnapshot`` split tables.
+Pure-NumPy engine over TreeTracer's rooted-facts split tables, decoupled from
+clade storage via a 3-hook :class:`CladeBackend` (v3 bit-packed arrays today;
+future RapidTrees ``clade_refs`` without touching the scoring core).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +50,54 @@ class CladeInstabilityMetrics:
     n_eff_1: float | None = None
     n_eff_2: float | None = None
     r2_sis: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CladeBackend:
+    """Three-hook clade-storage backend for Sister-Clade Jaccard Instability.
+
+    - ``tip_taxon_map(split_table)`` returns ``int32[n_clades]`` mapping each
+      singleton tip column ID to its taxon index ``0..n_taxa-1`` (``-1`` for
+      non-tips).
+    - ``clade_sizes(cols)`` returns ``int32[len(cols)]`` clade leaf counts for
+      the requested unique column IDs.
+    - ``jaccard_quadratic_forms(sisters, sister_sizes, col_to_taxon, query_cols)``
+      evaluates ``P[:, j]^T @ J(sisters) @ P[:, j]`` for every column ``j`` of
+      ``query_cols`` (shape ``(k, q)``), returning ``float64[q]``.
+    """
+
+    n_clades: int
+    n_taxa: int
+    tip_taxon_map: Callable[[np.ndarray], np.ndarray]
+    clade_sizes: Callable[[np.ndarray], np.ndarray]
+    jaccard_quadratic_forms: Callable[
+        [np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+        np.ndarray,
+    ]
+
+
+def _divide_positive_inplace(
+    num: np.ndarray, denom: np.ndarray, *, all_positive: bool
+) -> np.ndarray:
+    """In-place ``num / denom`` setting entries with ``denom <= 0`` to ``0.0``."""
+    if all_positive:
+        num /= denom
+    else:
+        pos = denom > 0.0
+        np.divide(num, denom, out=num, where=pos)
+        num *= pos
+    return num
+
+
+def _jaccard_from_intersections(
+    inter: np.ndarray, sizes_f64: np.ndarray
+) -> np.ndarray:
+    """Convert ``inter[k, k]`` leaf intersections to Jaccard matrix in-place."""
+    union = sizes_f64[:, None] + sizes_f64[None, :]
+    union -= inter
+    return _divide_positive_inplace(
+        inter, union, all_positive=float(sizes_f64.min()) > 0.0
+    )
 
 
 def _effective_sisters(similarity: float) -> float:
@@ -154,6 +204,11 @@ def _bincount_splits(
     return counts
 
 
+# ---------------------------------------------------------------------------
+# v3 bit-packed clade backend
+# ---------------------------------------------------------------------------
+
+
 def _pairwise_jaccard(
     packed_clades: np.ndarray,
     sizes: np.ndarray,
@@ -162,6 +217,7 @@ def _pairwise_jaccard(
     *,
     packed_threshold: int = _PACKED_JACCARD_THRESHOLD,
 ) -> np.ndarray:
+    """Full ``k x k`` pairwise Jaccard matrix on bit-packed clades."""
     k = len(sisters)
     if k <= 1:
         return np.ones((k, k), dtype=np.float64)
@@ -176,11 +232,56 @@ def _pairwise_jaccard(
             :, :n_taxa
         ].astype(np.float32)
         inter = (unpacked @ unpacked.T).astype(np.float64)
-    union = s[:, None] + s[None, :]
-    union -= inter
-    np.divide(inter, union, out=inter, where=union > 0.0)
-    inter[union <= 0.0] = 0.0
-    return inter
+    return _jaccard_from_intersections(inter, s)
+
+
+def packed_clades_backend(
+    packed_clades: np.ndarray,
+    n_taxa: int,
+    *,
+    packed_threshold: int = _PACKED_JACCARD_THRESHOLD,
+) -> CladeBackend:
+    """Build a :class:`CladeBackend` over v3 bit-packed ``packed_clades``."""
+    n_clades = int(packed_clades.shape[0])
+    all_sizes = np.bitwise_count(packed_clades).sum(axis=1, dtype=np.int32)
+
+    def _tip_taxon_map(_split_table: np.ndarray) -> np.ndarray:
+        col_to_taxon = np.full(n_clades, -1, dtype=np.int32)
+        tip_cols = np.flatnonzero(all_sizes == 1)
+        if len(tip_cols):
+            tip_packed = packed_clades[tip_cols]
+            first_byte = np.argmax(tip_packed != 0, axis=1)
+            col_to_taxon[tip_cols] = (
+                8 * first_byte + _LOWEST_BIT[tip_packed[np.arange(len(tip_cols)), first_byte]]
+            )
+        return col_to_taxon
+
+    def _clade_sizes(cols: np.ndarray) -> np.ndarray:
+        return all_sizes[cols]
+
+    def _jaccard_quadratic_forms(
+        sisters: np.ndarray,
+        s_arr: np.ndarray,
+        _col_to_taxon: np.ndarray,
+        query_cols: np.ndarray,
+    ) -> np.ndarray:
+        jaccard = _pairwise_jaccard(
+            packed_clades, all_sizes, sisters, n_taxa, packed_threshold=packed_threshold
+        )
+        return np.einsum("ij,ij->j", query_cols, jaccard @ query_cols)
+
+    return CladeBackend(
+        n_clades=n_clades,
+        n_taxa=n_taxa,
+        tip_taxon_map=_tip_taxon_map,
+        clade_sizes=_clade_sizes,
+        jaccard_quadratic_forms=_jaccard_quadratic_forms,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Representation-agnostic instability scoring engine
+# ---------------------------------------------------------------------------
 
 
 def _format_pct(prob: float) -> str:
@@ -214,58 +315,50 @@ def _format_top_sisters(
     )
 
 
-def _score_distribution(
-    probs: np.ndarray | None, jaccard: np.ndarray | None
-) -> tuple[float | None, float | None]:
-    if probs is None:
+def _score_sim(sim: float | None) -> tuple[float | None, float | None]:
+    if sim is None:
         return None, None
-    sim = 1.0 if jaccard is None else float(probs @ jaccard @ probs)
     return float(np.clip(1.0 - sim, 0.0, 1.0)), _effective_sisters(sim)
 
 
-def compute_sister_instability_from_arrays(
+def compute_sister_instability(
     *,
-    packed_clades: np.ndarray,
+    backend: CladeBackend,
     split_table: np.ndarray,
     split_ids: np.ndarray,
     leaf_names: Sequence[str],
     row_indices_1: Sequence[int],
     row_indices_2: Sequence[int],
     clade_columns: Sequence[int] = (),
-    packed_threshold: int = _PACKED_JACCARD_THRESHOLD,
 ) -> tuple[dict[int, CladeInstabilityMetrics], list[dict[str, Any]]]:
-    """Compute unified clade- and tip-level Sister-Clade Jaccard Instability."""
+    """Compute unified clade- and tip-level instability via ``backend``."""
     leaves = _normalise_leaf_names(leaf_names)
-    n_taxa = len(leaves)
-    n_clades = int(packed_clades.shape[0])
+    n_clades = backend.n_clades
     n_splits = int(split_table.shape[0])
 
     r1 = _normalise_row_indices(row_indices_1, split_ids.shape[0], name="row_indices_1")
     r2 = _normalise_row_indices(row_indices_2, split_ids.shape[0], name="row_indices_2")
     r_comb = np.union1d(r1, r2)
 
-    sizes = np.bitwise_count(packed_clades).sum(axis=1, dtype=np.int32)
-    tip_cols = np.flatnonzero(sizes == 1)
-    if len(tip_cols):
-        tip_packed = packed_clades[tip_cols]
-        first_byte = np.argmax(tip_packed != 0, axis=1)
-        tip_taxa = 8 * first_byte + _LOWEST_BIT[tip_packed[np.arange(len(tip_cols)), first_byte]]
-        col_to_taxon = dict(zip(tip_cols.tolist(), tip_taxa.tolist()))
-    else:
-        col_to_taxon = {}
+    col_to_taxon = np.asarray(backend.tip_taxon_map(split_table), dtype=np.int32)
+    tip_cols = np.flatnonzero(col_to_taxon >= 0)
 
     cons_cols = {int(c) for c in clade_columns}
     if any(c < 0 or c >= n_clades for c in cons_cols):
         raise IndexError(f"clade column outside [0, {n_clades})")
 
-    target_mask = np.zeros(n_clades, dtype=bool)
+    target_mask = np.zeros(n_clades, dtype=np.bool_)
     target_mask[tip_cols] = True
     if cons_cols:
         target_mask[sorted(cons_cols)] = True
 
     c1 = _bincount_splits(split_ids, r1, n_splits)
     c2 = _bincount_splits(split_ids, r2, n_splits)
-    c_comb = (c1 + c2) if len(r_comb) == len(r1) + len(r2) else _bincount_splits(split_ids, r_comb, n_splits)
+    c_comb = (
+        (c1 + c2)
+        if len(r_comb) == len(r1) + len(r2)
+        else _bincount_splits(split_ids, r_comb, n_splits)
+    )
 
     active = np.flatnonzero(c_comb > 0)
     if not len(active):
@@ -284,12 +377,24 @@ def compute_sister_instability_from_arrays(
     hit_splits = np.concatenate([active[left_hits], active[right_hits]])
 
     order = np.argsort(target_cols, kind="stable")
-    target_cols, sister_cols, hit_splits = target_cols[order], sister_cols[order], hit_splits[order]
-    n1_stream, n2_stream, nc_stream = c1[hit_splits], c2[hit_splits], c_comb[hit_splits]
+    target_cols = target_cols[order]
+    sister_cols = sister_cols[order]
+    hit_splits = hit_splits[order]
+    n1_stream = c1[hit_splits]
+    n2_stream = c2[hit_splits]
+    nc_stream = c_comb[hit_splits]
     boundaries = np.concatenate(
         [[0], np.flatnonzero(target_cols[1:] != target_cols[:-1]) + 1, [len(target_cols)]]
     )
 
+    sizes = np.zeros(n_clades, dtype=np.int32)
+    sizes[tip_cols] = 1
+    uniq_sis = np.unique(sister_cols)
+    need_sis = uniq_sis[sizes[uniq_sis] == 0]
+    if len(need_sis):
+        sizes[need_sis] = backend.clade_sizes(need_sis)
+
+    eval_quads = backend.jaccard_quadratic_forms
     clade_metrics: dict[int, CladeInstabilityMetrics] = {}
     tip_rows: list[dict[str, Any]] = []
 
@@ -297,31 +402,35 @@ def compute_sister_instability_from_arrays(
         target_col = int(target_cols[lo])
         sisters = sister_cols[lo:hi]
         n1, n2, nc = n1_stream[lo:hi], n2_stream[lo:hi], nc_stream[lo:hi]
+        k = len(sisters)
 
         m1, m2 = int(n1.sum()), int(n2.sum())
         p_comb = nc.astype(np.float64) / float(nc.sum())
         p1 = (n1.astype(np.float64) / float(m1)) if m1 > 0 else None
         p2 = (n2.astype(np.float64) / float(m2)) if m2 > 0 else None
+        diff = (p1 - p2) if (p1 is not None and p2 is not None) else None
+        s_arr = sizes[sisters]
+        is_cherry = s_arr == 1
 
-        jaccard = (
-            None
-            if len(sisters) <= 1
-            else _pairwise_jaccard(
-                packed_clades, sizes, sisters, n_taxa, packed_threshold=packed_threshold
-            )
-        )
-        i_comb_opt, n_eff_comb_opt = _score_distribution(p_comb, jaccard)
-        i_comb = float(i_comb_opt)  # p_comb is always non-None
-        n_eff_comb = float(n_eff_comb_opt)
-        i1, n_eff_1 = _score_distribution(p1, jaccard)
-        i2, n_eff_2 = _score_distribution(p2, jaccard)
-        if p1 is None or p2 is None:
-            d_sis = None
-        elif jaccard is None:
-            d_sis = 0.0
+        if k <= 1:
+            sim_c = 1.0
+            sim_1 = 1.0 if p1 is not None else None
+            sim_2 = 1.0 if p2 is not None else None
+            d_sis = 0.0 if diff is not None else None
         else:
-            diff = p1 - p2
-            d_sis = float(np.clip(0.5 * (diff @ jaccard @ diff), 0.0, 1.0))
+            vecs = [v for v in (p_comb, p1, p2, diff) if v is not None]
+            q_iter = iter(
+                eval_quads(sisters, s_arr, col_to_taxon, np.column_stack(vecs)).tolist()
+            )
+            sim_c = next(q_iter)
+            sim_1 = next(q_iter) if p1 is not None else None
+            sim_2 = next(q_iter) if p2 is not None else None
+            d_sis = float(np.clip(0.5 * next(q_iter), 0.0, 1.0)) if diff is not None else None
+
+        i_comb_opt, n_eff_comb_opt = _score_sim(sim_c)
+        i_comb, n_eff_comb = float(i_comb_opt), float(n_eff_comb_opt)
+        i1, n_eff_1 = _score_sim(sim_1)
+        i2, n_eff_2 = _score_sim(sim_2)
 
         r2_sis = _between_r2(d_sis, i1, i2, m1, m2)
 
@@ -330,9 +439,8 @@ def compute_sister_instability_from_arrays(
                 i_comb, i1, i2, d_sis, n_eff_comb, n_eff_1, n_eff_2, r2_sis
             )
 
-        taxon_index = col_to_taxon.get(target_col)
-        if taxon_index is not None:
-            is_cherry = sizes[sisters] == 1
+        taxon_index = int(col_to_taxon[target_col])
+        if taxon_index >= 0:
             tip_rows.append(
                 {
                     "taxon_index": taxon_index,
@@ -348,7 +456,7 @@ def compute_sister_instability_from_arrays(
                     "combined_instability": i_comb,
                     "n_sisters_1": int(np.count_nonzero(n1 > 0)),
                     "n_sisters_2": int(np.count_nonzero(n2 > 0)),
-                    "n_sisters_comb": int(len(sisters)),
+                    "n_sisters_comb": k,
                     "p_cherry_1": float(np.clip(p1[is_cherry].sum(), 0.0, 1.0)) if p1 is not None else 0.0,
                     "p_cherry_2": float(np.clip(p2[is_cherry].sum(), 0.0, 1.0)) if p2 is not None else 0.0,
                     "top_sister_1": _format_top_sisters(sisters, p1, sizes=sizes),
@@ -360,6 +468,33 @@ def compute_sister_instability_from_arrays(
         key=lambda row: (-row["d_sis"], -row["combined_instability"], row["taxon"])
     )
     return clade_metrics, tip_rows
+
+
+def compute_sister_instability_from_arrays(
+    *,
+    packed_clades: np.ndarray,
+    split_table: np.ndarray,
+    split_ids: np.ndarray,
+    leaf_names: Sequence[str],
+    row_indices_1: Sequence[int],
+    row_indices_2: Sequence[int],
+    clade_columns: Sequence[int] = (),
+    packed_threshold: int = _PACKED_JACCARD_THRESHOLD,
+) -> tuple[dict[int, CladeInstabilityMetrics], list[dict[str, Any]]]:
+    """Compute unified clade- and tip-level Sister-Clade Jaccard Instability."""
+    leaves = _normalise_leaf_names(leaf_names)
+    backend = packed_clades_backend(
+        packed_clades, len(leaves), packed_threshold=packed_threshold
+    )
+    return compute_sister_instability(
+        backend=backend,
+        split_table=split_table,
+        split_ids=split_ids,
+        leaf_names=leaves,
+        row_indices_1=row_indices_1,
+        row_indices_2=row_indices_2,
+        clade_columns=clade_columns,
+    )
 
 
 def compute_sister_instability_from_npz(

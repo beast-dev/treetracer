@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 
 from treetracer.clade_freq.sister_instability import (
+    CladeBackend,
     _pairwise_jaccard,
+    compute_sister_instability,
     compute_sister_instability_from_arrays,
     compute_sister_instability_from_npz,
     format_tip_instability_tsv,
@@ -389,3 +391,68 @@ def test_npz_selective_reads_preloaded_reuse_and_tsv():
     assert len(lines) == 1 + len(tip_rows_default)
     assert lines[0].startswith("taxon\td_sis\tr2_sis\tn_eff_1\tn_eff_2\tn_eff_comb\tinstab_1\tinstab_2\tcombined_instability\t")
     assert lines[1].startswith("R\t1.000000\t1.000000\t1.000000\t1.000000\t2.000000\t")
+
+
+def test_custom_backend_swap_parity():
+    """Swapping a non-bitpacked CladeBackend into the shared engine matches packed parity."""
+    facts = _rooted_facts_from_newicks(_TOY_NEWICKS)
+    bits = np.unpackbits(facts.packed_clades, axis=1, bitorder="little")[:, : facts.n_taxa]
+    leaf_sets = [frozenset(np.flatnonzero(bits[c]).tolist()) for c in range(facts.n_clades)]
+
+    def _tip_map(_split_table):
+        out = np.full(facts.n_clades, -1, dtype=np.int32)
+        for col, s in enumerate(leaf_sets):
+            if len(s) == 1:
+                out[col] = next(iter(s))
+        return out
+
+    def _sizes(cols):
+        return np.array([len(leaf_sets[int(c)]) for c in cols], dtype=np.int32)
+
+    def _quads(sisters, _sizes_arr, _col_to_taxon, query_cols):
+        k = len(sisters)
+        sets = [leaf_sets[int(c)] for c in sisters]
+        j = np.eye(k, dtype=np.float64)
+        for a in range(k):
+            for b in range(a + 1, k):
+                inter = len(sets[a] & sets[b])
+                union = len(sets[a] | sets[b])
+                j[a, b] = j[b, a] = float(inter) / float(union) if union else 0.0
+        return np.einsum("ij,ij->j", query_cols, j @ query_cols)
+
+    backend = CladeBackend(
+        n_clades=facts.n_clades,
+        n_taxa=facts.n_taxa,
+        tip_taxon_map=_tip_map,
+        clade_sizes=_sizes,
+        jaccard_quadratic_forms=_quads,
+    )
+    all_cols = list(range(facts.n_clades))
+    cm_custom, tips_custom = compute_sister_instability(
+        backend=backend,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=[0, 1],
+        row_indices_2=[2, 3],
+        clade_columns=all_cols,
+    )
+    cm_packed, tips_packed = compute_sister_instability_from_arrays(
+        packed_clades=facts.packed_clades,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=[0, 1],
+        row_indices_2=[2, 3],
+        clade_columns=all_cols,
+    )
+
+    assert set(cm_custom) == set(cm_packed)
+    for col in cm_packed:
+        for field in ("clade_instability", "instab_1", "instab_2", "d_sis", "r2_sis", "n_eff_comb", "n_eff_1", "n_eff_2"):
+            _assert_opt_approx(getattr(cm_custom[col], field), getattr(cm_packed[col], field))
+    assert [r["taxon"] for r in tips_custom] == [r["taxon"] for r in tips_packed]
+    for r_c, r_p in zip(tips_custom, tips_packed):
+        for field in ("d_sis", "r2_sis", "instab_1", "instab_2", "combined_instability", "n_eff_1", "n_eff_2", "n_eff_comb", "p_cherry_1", "p_cherry_2"):
+            assert r_c[field] == pytest.approx(r_p[field], abs=1e-12)
+        assert (r_c["top_sister_1"], r_c["top_sister_2"]) == (r_p["top_sister_1"], r_p["top_sister_2"])

@@ -612,6 +612,34 @@ def _finalize_consensus_tree_job(
             f"{serialization_text} for {n_trees} selected trees; selected "
             f"'{consensus_tree_name}', log clade credibility={score_text}."
         )
+    worker_profile = (
+        result.get("mrhipstr_profile") if summary_method == "mrhipstr" else None
+    )
+    elapsed_s = (
+        max(0.0, publication_finished_at - float(context.click_started_at))
+        if context.click_started_at is not None
+        else (
+            float(worker_profile["worker_total_seconds"])
+            if isinstance(worker_profile, dict)
+            and worker_profile.get("worker_total_seconds") is not None
+            else None
+        )
+    )
+    if elapsed_s is not None:
+        parts = []
+        if isinstance(worker_profile, dict):
+            if worker_profile.get("worker_total_seconds") is not None:
+                parts.append(
+                    f"worker {float(worker_profile['worker_total_seconds']):.2f}s"
+                )
+            if worker_profile.get("topology_search_seconds") is not None:
+                parts.append(
+                    f"DP {float(worker_profile['topology_search_seconds']):.2f}s"
+                )
+        detail = f" ({', '.join(parts)})" if parts else ""
+        add_log(
+            f"{log_prefix} {method_label} completed in {elapsed_s:.2f}s{detail}."
+        )
     add_log(
         f"{log_prefix} Cached summary tree as {uid}; registered as "
         f"{registered_name}."

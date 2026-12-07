@@ -420,6 +420,12 @@ def compute_consensus_tree_worker_entry(
         )
         mrhipstr_result["mrhipstr_profile"] = mrhipstr_profile
         mrhipstr_result["snapshot_input_mode"] = snapshot_input_mode
+        wlog(
+            "compute_consensus_tree_worker_entry finished: "
+            f"method=mrhipstr, input_mode={mrhipstr_profile.get('input_mode')}, "
+            f"dp={mrhipstr_profile.get('topology_search_seconds', 0.0):.3f}s, "
+            f"total={worker_total_seconds:.3f}s"
+        )
         return mrhipstr_result
 
     stage(0.90, 1.0, "Writing summary tree…")
@@ -454,6 +460,11 @@ def compute_consensus_tree_worker_entry(
     body = line if line.endswith("\n") else line + "\n"
     nexus_bytes = canonical_preamble + body.encode("utf-8") + b"End;\n"
 
+    wlog(
+        "compute_consensus_tree_worker_entry finished: "
+        f"method=mcc, input_mode={snapshot_input_mode}, "
+        f"total={time.perf_counter() - worker_started_at:.3f}s"
+    )
     return {
         "nexus_bytes": nexus_bytes,
         "summary_method": "mcc",

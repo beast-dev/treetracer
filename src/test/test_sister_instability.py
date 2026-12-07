@@ -13,6 +13,7 @@ from treetracer.clade_freq.sister_instability import (
     compute_sister_instability_from_arrays,
     compute_sister_instability_from_npz,
     format_tip_instability_tsv,
+    packed_clades_backend,
 )
 from treetracer.rf import rf_distance_with_rooted_facts_from_newick_iter
 from treetracer.rf.rooted_facts import rooted_facts_npz_payload
@@ -486,3 +487,45 @@ def test_packed_intersections_odd_widths_and_sparsity():
                 _packed_intersections(packed, n_taxa, packed_threshold=0),
                 expected, atol=0.0, rtol=0.0,
             )
+
+
+def test_cherry_block_quadratic_forms_and_edge_cases():
+    """All cherry-block / k=2 / pure-internal fast paths match exact dense reference."""
+    rng = np.random.default_rng(20261207)
+    n_taxa = 73
+    # 4 cherries (cols 0..3), 20 internal clades (cols 4..23), 1 empty clade (col 24).
+    rows = np.zeros((25, n_taxa), dtype=np.uint8)
+    for t in range(4):
+        rows[t, t] = 1
+    for i in range(4, 24):
+        rows[i, rng.choice(n_taxa, size=int(rng.integers(2, 18)), replace=False)] = 1
+    packed_f = np.asfortranarray(np.packbits(rows, axis=1, bitorder="little"))
+    sizes = rows.sum(axis=1, dtype=np.int32)
+    col_to_taxon = np.full(25, -1, dtype=np.int32)
+    col_to_taxon[:4] = np.arange(4, dtype=np.int32)
+    backend = packed_clades_backend(packed_f, n_taxa, packed_threshold=8)
+
+    cases = [
+        np.array([0, 1, 2], dtype=np.intp),                    # all cherries
+        np.array([0, 4], dtype=np.intp),                       # k=2 cherry + internal
+        np.array([4, 5], dtype=np.intp),                       # k=2 internal + internal
+        np.array([0, 1, 4], dtype=np.intp),                    # mixed, k_int == 1
+        np.array([0, 2, 4, 5, 6, 7], dtype=np.intp),           # mixed, k_int <= threshold
+        np.concatenate([np.array([0, 1]), np.arange(4, 24)]),  # mixed, k_int > threshold
+        np.arange(4, 24, dtype=np.intp),                       # pure internal > threshold
+        np.array([0, 24], dtype=np.intp),                      # k=2 with degenerate size-0 row
+        np.array([0, 1, 24], dtype=np.intp),                   # mixed k_int==1 with size-0 row
+        np.array([0, 1, 24, 4], dtype=np.intp),                # mixed k_int>=2 with size-0 row
+    ]
+    for sisters in cases:
+        k = len(sisters)
+        P = rng.random((k, 3))
+        P /= P.sum(axis=0, keepdims=True)
+        got = backend.jaccard_quadratic_forms(sisters, sizes[sisters], col_to_taxon, P)
+        sub = rows[sisters].astype(np.float64)
+        inter = sub @ sub.T
+        s = sizes[sisters].astype(np.float64)
+        union = s[:, None] + s[None, :] - inter
+        j_ref = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
+        expected = np.einsum("ij,ij->j", P, j_ref @ P)
+        np.testing.assert_allclose(got, expected, atol=1e-12, rtol=0.0)

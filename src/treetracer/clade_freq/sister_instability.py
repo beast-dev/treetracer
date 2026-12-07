@@ -307,6 +307,31 @@ def _packed_intersections(
     return (unpacked @ unpacked.T).astype(np.float64)
 
 
+def _packed_pair_jaccard(
+    packed_clades: np.ndarray,
+    sisters: np.ndarray,
+    s_arr: np.ndarray,
+    is_ch: np.ndarray,
+    col_to_taxon: np.ndarray,
+) -> float:
+    """Exact scalar Jaccard similarity for a pair of packed clades."""
+    s0, s1 = int(s_arr[0]), int(s_arr[1])
+    if is_ch[0] or is_ch[1]:
+        ch_idx = 0 if is_ch[0] else 1
+        t = int(col_to_taxon[sisters[ch_idx]])
+        inter = float((int(packed_clades[sisters[1 - ch_idx], t >> 3]) >> (t & 7)) & 1)
+    else:
+        r0 = np.ascontiguousarray(packed_clades[sisters[0]])
+        r1 = np.ascontiguousarray(packed_clades[sisters[1]])
+        b64 = (len(r0) // 8) * 8
+        inter = float(
+            (int(np.bitwise_count(r0[:b64].view(np.uint64) & r1[:b64].view(np.uint64)).sum()) if b64 else 0)
+            + (int(np.bitwise_count(r0[b64:] & r1[b64:]).sum()) if b64 < len(r0) else 0)
+        )
+    denom = float(s0 + s1) - inter
+    return inter / denom if denom > 0.0 else 0.0
+
+
 def _pairwise_jaccard(
     packed_clades: np.ndarray,
     sizes: np.ndarray,
@@ -365,15 +390,50 @@ def packed_clades_backend(
     def _jaccard_quadratic_forms(
         sisters: np.ndarray,
         s_arr: np.ndarray,
-        _col_to_taxon: np.ndarray,
+        col_to_taxon: np.ndarray,
         query_cols: np.ndarray,
     ) -> np.ndarray:
-        subset = np.ascontiguousarray(packed_clades[sisters])
-        inter = _packed_intersections(
-            subset, n_taxa, packed_threshold=packed_threshold
+        k = len(sisters)
+        is_ch = s_arr == 1
+        n_ch = int(np.count_nonzero(is_ch))
+
+        if n_ch == k:
+            return np.einsum("ij,ij->j", query_cols, query_cols)
+
+        if k == 2:
+            j01 = _packed_pair_jaccard(packed_clades, sisters, s_arr, is_ch, col_to_taxon)
+            p0, p1 = query_cols[0], query_cols[1]
+            return (int(s_arr[0]) > 0) * p0 * p0 + (int(s_arr[1]) > 0) * p1 * p1 + 2.0 * j01 * p0 * p1
+
+        # Block form for k >= 3 (avoids building full k x k J when cherries exist):
+        #   v^T J v = ||v_c||^2 + 2 v_i^T (C v_c) + v_i^T J_ii v_i
+        if n_ch == 0:
+            p_i = query_cols
+            int_sub = np.ascontiguousarray(packed_clades[sisters])
+            int_sizes = s_arr.astype(np.float64)
+            quads = np.zeros(query_cols.shape[1], dtype=np.float64)
+        else:
+            ch_pos = np.flatnonzero(is_ch)
+            int_pos = np.flatnonzero(~is_ch)
+            p_c, p_i = query_cols[ch_pos], query_cols[int_pos]
+            int_sub = np.ascontiguousarray(packed_clades[sisters[int_pos]])
+            int_sizes = s_arr[int_pos].astype(np.float64)
+            ch_taxa = col_to_taxon[sisters[ch_pos]]
+            ci_j = _extract_bits(int_sub, ch_taxa >> 3, ch_taxa & 7, np.float64)
+            _divide_positive_inplace(
+                ci_j, int_sizes[:, None], all_positive=float(int_sizes.min()) > 0.0
+            )
+            quads = np.einsum("ij,ij->j", p_c, p_c) + 2.0 * np.einsum(
+                "ij,ij->j", p_i, ci_j @ p_c
+            )
+            if len(int_pos) == 1:
+                return quads + (p_i[0] * p_i[0] if int_sizes[0] > 0.0 else 0.0)
+
+        inter_ii = _packed_intersections(
+            int_sub, n_taxa, packed_threshold=packed_threshold
         )
-        jaccard = _jaccard_from_intersections(inter, s_arr.astype(np.float64))
-        return np.einsum("ij,ij->j", query_cols, jaccard @ query_cols)
+        j_ii = _jaccard_from_intersections(inter_ii, int_sizes)
+        return quads + np.einsum("ij,ij->j", p_i, j_ii @ p_i)
 
     return CladeBackend(
         n_clades=n_clades,
@@ -524,9 +584,14 @@ def compute_sister_instability(
             d_sis = 0.0 if diff is not None else None
         else:
             vecs = [v for v in (p_comb, p1, p2, diff) if v is not None]
-            q_iter = iter(
-                eval_quads(sisters, s_arr, col_to_taxon, np.column_stack(vecs)).tolist()
+            query_cols = np.column_stack(vecs)
+            # All-cherry sisters are pairwise disjoint (J = I) for every representation.
+            quads = (
+                np.einsum("ij,ij->j", query_cols, query_cols)
+                if bool(np.all(is_cherry))
+                else eval_quads(sisters, s_arr, col_to_taxon, query_cols)
             )
+            q_iter = iter(quads.tolist())
             sim_c = next(q_iter)
             sim_1 = next(q_iter) if p1 is not None else None
             sim_2 = next(q_iter) if p2 is not None else None

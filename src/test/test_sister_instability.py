@@ -6,10 +6,16 @@ import numpy as np
 import pytest
 
 from treetracer.clade_freq.sister_instability import (
+    CladeBackend,
+    _format_pct,
+    _format_top_sisters,
+    _packed_intersections,
     _pairwise_jaccard,
+    compute_sister_instability,
     compute_sister_instability_from_arrays,
     compute_sister_instability_from_npz,
     format_tip_instability_tsv,
+    packed_clades_backend,
 )
 from treetracer.rf import rf_distance_with_rooted_facts_from_newick_iter
 from treetracer.rf.rooted_facts import rooted_facts_npz_payload
@@ -389,3 +395,251 @@ def test_npz_selective_reads_preloaded_reuse_and_tsv():
     assert len(lines) == 1 + len(tip_rows_default)
     assert lines[0].startswith("taxon\td_sis\tr2_sis\tn_eff_1\tn_eff_2\tn_eff_comb\tinstab_1\tinstab_2\tcombined_instability\t")
     assert lines[1].startswith("R\t1.000000\t1.000000\t1.000000\t1.000000\t2.000000\t")
+
+
+def test_custom_backend_swap_parity():
+    """Swapping a non-bitpacked CladeBackend into the shared engine matches packed parity."""
+    facts = _rooted_facts_from_newicks(_TOY_NEWICKS)
+    bits = np.unpackbits(facts.packed_clades, axis=1, bitorder="little")[:, : facts.n_taxa]
+    leaf_sets = [frozenset(np.flatnonzero(bits[c]).tolist()) for c in range(facts.n_clades)]
+
+    def _tip_map(_split_table):
+        out = np.full(facts.n_clades, -1, dtype=np.int32)
+        for col, s in enumerate(leaf_sets):
+            if len(s) == 1:
+                out[col] = next(iter(s))
+        return out
+
+    def _sizes(cols):
+        return np.array([len(leaf_sets[int(c)]) for c in cols], dtype=np.int32)
+
+    def _quads(sisters, _sizes_arr, _col_to_taxon, query_cols):
+        k = len(sisters)
+        sets = [leaf_sets[int(c)] for c in sisters]
+        j = np.eye(k, dtype=np.float64)
+        for a in range(k):
+            for b in range(a + 1, k):
+                inter = len(sets[a] & sets[b])
+                union = len(sets[a] | sets[b])
+                j[a, b] = j[b, a] = float(inter) / float(union) if union else 0.0
+        return np.einsum("ij,ij->j", query_cols, j @ query_cols)
+
+    backend = CladeBackend(
+        n_clades=facts.n_clades,
+        n_taxa=facts.n_taxa,
+        tip_taxon_map=_tip_map,
+        clade_sizes=_sizes,
+        jaccard_quadratic_forms=_quads,
+    )
+    all_cols = list(range(facts.n_clades))
+    cm_custom, tips_custom = compute_sister_instability(
+        backend=backend,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=[0, 1],
+        row_indices_2=[2, 3],
+        clade_columns=all_cols,
+    )
+    cm_packed, tips_packed = compute_sister_instability_from_arrays(
+        packed_clades=facts.packed_clades,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=[0, 1],
+        row_indices_2=[2, 3],
+        clade_columns=all_cols,
+    )
+
+    assert set(cm_custom) == set(cm_packed)
+    for col in cm_packed:
+        for field in ("clade_instability", "instab_1", "instab_2", "d_sis", "r2_sis", "n_eff_comb", "n_eff_1", "n_eff_2"):
+            _assert_opt_approx(getattr(cm_custom[col], field), getattr(cm_packed[col], field))
+    assert [r["taxon"] for r in tips_custom] == [r["taxon"] for r in tips_packed]
+    for r_c, r_p in zip(tips_custom, tips_packed):
+        for field in ("d_sis", "r2_sis", "instab_1", "instab_2", "combined_instability", "n_eff_1", "n_eff_2", "n_eff_comb", "p_cherry_1", "p_cherry_2"):
+            assert r_c[field] == pytest.approx(r_p[field], abs=1e-12)
+        assert (r_c["top_sister_1"], r_c["top_sister_2"]) == (r_p["top_sister_1"], r_p["top_sister_2"])
+
+
+def test_packed_intersections_odd_widths_and_sparsity():
+    """Packed intersections match exact dense dot product across odd widths and sparsity regimes."""
+    rng = np.random.default_rng(20261207)
+    for n_taxa in (5, 8, 56, 57, 64, 65, 73, 128, 130):
+        for sparsity in (0.05, 0.5, 1.0):
+            k = 24
+            bits = np.zeros((k, n_taxa), dtype=np.uint8)
+            if sparsity == 0.05:
+                for r in range(k):
+                    bits[r, rng.choice(n_taxa, size=max(2, n_taxa // 16), replace=False)] = 1
+            elif sparsity == 0.5:
+                half_t = max(2, n_taxa // 2)
+                bits[:, :half_t] = rng.integers(0, 2, size=(k, half_t), dtype=np.uint8)
+                bits[:, 0] = 1
+            else:
+                bits = rng.integers(0, 2, size=(k, n_taxa), dtype=np.uint8)
+                bits[:, 0] = 1
+            packed = np.packbits(bits, axis=1, bitorder="little")
+            expected = bits.astype(np.float64) @ bits.astype(np.float64).T
+            np.testing.assert_allclose(
+                _packed_intersections(packed, n_taxa, packed_threshold=100),
+                expected, atol=0.0, rtol=0.0,
+            )
+            np.testing.assert_allclose(
+                _packed_intersections(packed, n_taxa, packed_threshold=0),
+                expected, atol=0.0, rtol=0.0,
+            )
+
+
+def test_cherry_block_quadratic_forms_and_edge_cases():
+    """All cherry-block / k=2 / pure-internal fast paths match exact dense reference."""
+    rng = np.random.default_rng(20261207)
+    n_taxa = 73
+    # 4 cherries (cols 0..3), 20 internal clades (cols 4..23), 1 empty clade (col 24).
+    rows = np.zeros((25, n_taxa), dtype=np.uint8)
+    for t in range(4):
+        rows[t, t] = 1
+    for i in range(4, 24):
+        rows[i, rng.choice(n_taxa, size=int(rng.integers(2, 18)), replace=False)] = 1
+    packed_f = np.asfortranarray(np.packbits(rows, axis=1, bitorder="little"))
+    sizes = rows.sum(axis=1, dtype=np.int32)
+    col_to_taxon = np.full(25, -1, dtype=np.int32)
+    col_to_taxon[:4] = np.arange(4, dtype=np.int32)
+    backend = packed_clades_backend(packed_f, n_taxa, packed_threshold=8)
+
+    cases = [
+        np.array([0, 1, 2], dtype=np.intp),                    # all cherries
+        np.array([0, 4], dtype=np.intp),                       # k=2 cherry + internal
+        np.array([4, 5], dtype=np.intp),                       # k=2 internal + internal
+        np.array([0, 1, 4], dtype=np.intp),                    # mixed, k_int == 1
+        np.array([0, 2, 4, 5, 6, 7], dtype=np.intp),           # mixed, k_int <= threshold
+        np.concatenate([np.array([0, 1]), np.arange(4, 24)]),  # mixed, k_int > threshold
+        np.arange(4, 24, dtype=np.intp),                       # pure internal > threshold
+        np.array([0, 24], dtype=np.intp),                      # k=2 with degenerate size-0 row
+        np.array([0, 1, 24], dtype=np.intp),                   # mixed k_int==1 with size-0 row
+        np.array([0, 1, 24, 4], dtype=np.intp),                # mixed k_int>=2 with size-0 row
+    ]
+    for sisters in cases:
+        k = len(sisters)
+        P = rng.random((k, 3))
+        P /= P.sum(axis=0, keepdims=True)
+        got = backend.jaccard_quadratic_forms(sisters, sizes[sisters], col_to_taxon, P)
+        sub = rows[sisters].astype(np.float64)
+        inter = sub @ sub.T
+        s = sizes[sisters].astype(np.float64)
+        union = s[:, None] + s[None, :] - inter
+        j_ref = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
+        expected = np.einsum("ij,ij->j", P, j_ref @ P)
+        np.testing.assert_allclose(got, expected, atol=1e-12, rtol=0.0)
+
+
+def test_format_top_sisters_tie_break_parity():
+    """Fast _format_top_sisters matches full-sort tie breaking across >=5%, <5%, and empty cases."""
+    def _ref_format(sisters, probs, sizes):
+        if probs is None or not len(observed := np.flatnonzero(probs > 0.0)):
+            return "—"
+        ordered = sorted(
+            observed.tolist(),
+            key=lambda i: (-float(probs[i]), int(sizes[sisters[i]]), int(sisters[i])),
+        )
+        kept = [i for i in ordered if float(probs[i]) >= 0.05][:2] or ordered[:1]
+        return ", ".join(
+            f"{m}-tip {'cherry' if m == 1 else 'sister'} ({_format_pct(float(probs[i]))})"
+            for i in kept
+            for m in (int(sizes[int(sisters[i])]),)
+        )
+
+    sizes = np.array([1, 2, 1, 2, 3, 5, 1, 4], dtype=np.int32)
+    sisters = np.array([5, 3, 1, 2, 0, 4, 6, 7], dtype=np.intp)
+    cases = [
+        None,
+        np.zeros(len(sisters), dtype=np.float64),
+        # All < 0.05 with exact probability tie broken by size then column ID.
+        np.array([0.04, 0.04, 0.04, 0.04, 0.02, 0.0, 0.04, 0.01]),
+        # Multiple >= 0.05 with exact probability & size ties.
+        np.array([0.25, 0.25, 0.25, 0.25, 0.0, 0.0, 0.0, 0.0]),
+        # Single >= 0.05 among many tiny probs.
+        np.array([0.01, 0.02, 0.05, 0.01, 0.01, 0.01, 0.01, 0.01]),
+        # Empty arrays.
+        np.empty(0, dtype=np.float64),
+    ]
+    for probs in cases:
+        s = sisters[: len(probs)] if probs is not None else sisters
+        assert _format_top_sisters(s, probs, sizes=sizes) == _ref_format(s, probs, sizes)
+
+
+def test_real_trees_end_to_end_uncompressed_parity(parsed_full):
+    """Full optimized pipeline matches an uncompressed dense reference on 100 real BEAST trees."""
+    tmap, names, newicks = parsed_full
+    _, _, facts = rf_distance_with_rooted_facts_from_newick_iter(
+        names, iter(newicks), [tmap], [0] * len(names),
+    )
+    half = facts.n_trees // 2
+    r1 = list(range(0, half))
+    r2 = list(range(half, facts.n_trees))
+    counts = np.bincount(facts.clade_columns.ravel(), minlength=facts.n_clades)
+    cons_cols = np.argsort(-counts)[: min(2 * facts.n_taxa, facts.n_clades)].tolist()
+
+    # Independent uncompressed dense reference backend (no bit-packing or cherry-block shortcuts).
+    bits = np.unpackbits(facts.packed_clades, axis=1, bitorder="little")[:, : facts.n_taxa]
+    dense_sizes = bits.sum(axis=1, dtype=np.int32)
+
+    def _dense_tip_map(_split_table):
+        out = np.full(facts.n_clades, -1, dtype=np.int32)
+        tips = np.flatnonzero(dense_sizes == 1)
+        out[tips] = np.argmax(bits[tips], axis=1).astype(np.int32)
+        return out
+
+    def _dense_quads(sisters, _s_arr, _col_to_taxon, query_cols):
+        sub = bits[sisters].astype(np.float64)
+        inter = sub @ sub.T
+        s = dense_sizes[sisters].astype(np.float64)
+        union = s[:, None] + s[None, :] - inter
+        j = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
+        return np.einsum("ij,ij->j", query_cols, j @ query_cols)
+
+    ref_backend = CladeBackend(
+        n_clades=facts.n_clades,
+        n_taxa=facts.n_taxa,
+        tip_taxon_map=_dense_tip_map,
+        clade_sizes=lambda cols: dense_sizes[cols],
+        jaccard_quadratic_forms=_dense_quads,
+    )
+
+    cm_opt, tips_opt = compute_sister_instability_from_arrays(
+        packed_clades=facts.packed_clades,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=r1,
+        row_indices_2=r2,
+        clade_columns=cons_cols,
+    )
+    cm_ref, tips_ref = compute_sister_instability(
+        backend=ref_backend,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=r1,
+        row_indices_2=r2,
+        clade_columns=cons_cols,
+    )
+
+    assert len(tips_opt) == facts.n_taxa
+    assert set(cm_opt) == set(cm_ref)
+    for col in cm_ref:
+        for field in ("clade_instability", "instab_1", "instab_2", "d_sis", "r2_sis", "n_eff_comb", "n_eff_1", "n_eff_2"):
+            _assert_opt_approx(getattr(cm_opt[col], field), getattr(cm_ref[col], field))
+
+    by_opt = {r["taxon"]: r for r in tips_opt}
+    by_ref = {r["taxon"]: r for r in tips_ref}
+    assert set(by_opt) == set(by_ref)
+    for taxon, r_r in by_ref.items():
+        r_o = by_opt[taxon]
+        for field in ("d_sis", "r2_sis", "instab_1", "instab_2", "combined_instability", "n_eff_1", "n_eff_2", "n_eff_comb", "p_cherry_1", "p_cherry_2"):
+            assert r_o[field] == pytest.approx(r_r[field], abs=1e-12)
+        assert (r_o["top_sister_1"], r_o["top_sister_2"]) == (r_r["top_sister_1"], r_r["top_sister_2"])
+    # Verify output list ordering matches its documented sort key.
+    assert tips_opt == sorted(
+        tips_opt, key=lambda r: (-r["d_sis"], -r["combined_instability"], r["taxon"])
+    )

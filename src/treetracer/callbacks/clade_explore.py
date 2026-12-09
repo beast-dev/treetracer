@@ -163,7 +163,7 @@ def _sister_branch_segments(parent, siblings, x_offset, x_scale, x_flip):
 
 def _branch_overlay_trace(xs, ys, color):
     return dict(
-        type="scatter",
+        type="scattergl",
         x=xs,
         y=ys,
         mode="lines",
@@ -374,7 +374,7 @@ def _highlight_overlay_trace(
             ys.append(coord[1])
             names.append(name)
     return dict(
-        type="scatter",
+        type="scattergl",
         x=xs, y=ys,
         mode="markers",
         marker=dict(color=color, size=size),
@@ -404,7 +404,7 @@ def _connector_overlay_trace(
         ys += [c1[1], c2[1], None]
         names.append(name)
     return dict(
-        type="scatter",
+        type="scattergl",
         x=xs, y=ys,
         mode="lines",
         line=dict(color=color, width=width),
@@ -426,8 +426,11 @@ def _patch_traces(traces_by_idx: dict[int, dict | None]) -> Patch:
 
 
 def _mrca_diamond_trace(xs, ys, texts, color, *, size=9):
+    # Scattergl (same WebGL canvas as branches/tips/connectors) so trace
+    # insertion order keeps MRCA diamonds painted on top; Plotly's WebGL
+    # canvas sits above the SVG layer and would hide SVG diamonds.
     return dict(
-        type="scatter",
+        type="scattergl",
         x=xs,
         y=ys,
         mode="markers",
@@ -712,17 +715,18 @@ def _tanglegram_tip_title_children(taxon, tip_row):
 # "pixels per tip" — fine for small trees, but at 1000+ taxa even
 # px_per_tip=1 produces a ~1500 px figure that overflows the viewport
 # on first render. Cap at ``_TANGLEGRAM_DEFAULT_MAX_HEIGHT`` while the
-# user is at the default; the moment they step up the slider the cap
-# lifts and the figure scales linearly with ``px_per_tip * n_tips``.
+# user is at the default; when expanded, cap at ``_TANGLEGRAM_WEBGL_MAX_HEIGHT``
+# so physical canvas height stays within browser WebGL framebuffer limits
+# (16,384 px at 2x Retina DPR).
 _TANGLEGRAM_DEFAULT_MAX_HEIGHT = 700  # px, fits typical browser viewports
+_TANGLEGRAM_WEBGL_MAX_HEIGHT = 8000   # px, <= 16,000 physical px at 2x DPR
 
 
 def _tanglegram_height(px_per_tip, max_y):
     px_per_tip = px_per_tip or 1
     natural = int(max_y * px_per_tip) + 60
-    if px_per_tip == 1:
-        natural = min(natural, _TANGLEGRAM_DEFAULT_MAX_HEIGHT)
-    return max(300, natural)
+    cap = _TANGLEGRAM_DEFAULT_MAX_HEIGHT if px_per_tip == 1 else _TANGLEGRAM_WEBGL_MAX_HEIGHT
+    return max(300, min(natural, cap))
 
 
 def _tanglegram_placeholder_fig():
@@ -2334,7 +2338,7 @@ def register_clade_explore_callbacks():
         skel = layout["skeleton_traces"]
         all_traces = {0: skel[0], 1: skel[2], 5: skel[1], 6: skel[3], **dynamic}
         fig = go.Figure(data=[
-            t if isinstance(t, go.Scatter) else go.Scatter(**t)
+            t if isinstance(t, (go.Scatter, go.Scattergl)) else go.Scattergl(**t)
             for t in (all_traces[i] for i in range(19))
         ])
         backbone = _backbone_color()

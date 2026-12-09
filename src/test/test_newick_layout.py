@@ -266,6 +266,7 @@ End;
     root, _ = parse_nexus(nexus)
     traces = build_tree_traces(root, highlight={"A", "B"})
     assert len(traces) >= 2
+    assert all(t["type"] == "scattergl" for t in traces)
     branch_trace = traces[0]
     assert branch_trace["mode"] == "lines"
     # Highlighted tips → red marker trace.

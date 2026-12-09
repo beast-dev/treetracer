@@ -735,6 +735,12 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         # Tip mode with Connect sisters OFF: origin sister branches/tips/MRCA diamonds, connectors empty, complement disabled.
         fig, pair, title, comp_disabled = draw_cb(tip_click, uid1, uid2, 1, None, False, False)
         assert pair == [uid1, uid2] and comp_disabled is True and len(fig.data) == 19
+        assert all(t.type == "scattergl" for t in fig.data)
+        rethemed = _registered_callback("retheme_clade_tanglegram")("plotly_dark", fig.to_dict())
+        assert all(t.type == "scattergl" for t in rethemed.data)
+        assert ce._tanglegram_height(1, 100_000) == ce._TANGLEGRAM_DEFAULT_MAX_HEIGHT
+        assert ce._tanglegram_height(2, 100_000) == ce._TANGLEGRAM_WEBGL_MAX_HEIGHT
+        assert ce._tanglegram_height(3, 200) == 660
         assert ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT < ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT < ce._TANGLEGRAM_CONNECTORS
         assert fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT].line.width == 1.0
         assert fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT].line.width == 1.0

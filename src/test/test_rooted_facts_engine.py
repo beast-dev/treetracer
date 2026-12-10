@@ -240,3 +240,94 @@ def test_multithreaded_rooted_facts_matches_single_threaded_bit_for_bit(binary_s
     np.testing.assert_array_equal(par.root_heights, seq.root_heights)
     np.testing.assert_array_equal(par.split_ids, seq.split_ids)
     np.testing.assert_array_equal(par.split_table, seq.split_table)
+
+
+def test_rooted_facts_from_sparse_emits_monotonic_progress():
+    """rooted_facts_from_sparse emits monotonic progress across catalog, derivation, and verification."""
+    from treetracer.rf.rf import rf_distance_with_sparse_snapshots_from_newick_iter
+
+    trees = [
+        "(((A:1,B:1):1,C:2):1,(D:1,E:1):2);",
+        "(((A:1,C:1):1,B:2):1,(D:1,E:1):2);",
+        "((A:1,B:1):2,(C:1,(D:1,E:1):1):1);",
+    ]
+    names = ["t0", "t1", "t2"]
+    _, _, sp = rf_distance_with_sparse_snapshots_from_newick_iter(
+        names, iter(trees), [{}], [0, 0, 0], rooted=True, lengths=True
+    )
+    events: list[tuple[float, str]] = []
+    rooted_facts_from_sparse(sp, progress=lambda f, lbl: events.append((f, lbl)))
+    fracs = [f for f, _ in events]
+    labels = [lbl for _, lbl in events]
+    assert fracs == sorted(fracs) and fracs[0] == 0.0 and fracs[-1] == 1.0
+    assert "Building clade catalog…" in labels
+    assert "Deriving tree heights & splits…" in labels
+    assert "Verifying binary splits…" in labels
+
+
+def test_compute_rf_worker_emits_continuous_stage_progress(tmp_path, monkeypatch):
+    """RF worker maps pairwise RF to 0..0.60, rooted facts to 0.60..0.95, and saving to 0.95..1.0."""
+    import json
+    from pathlib import Path
+    from treetracer.db.process_trees import process_nexus_trees_streaming
+    from treetracer.db.tree_manager import TreeManagerPandas
+    from treetracer.rf._subprocess_worker import compute_rf_worker_entry
+    from treetracer.rf._worker import compute_rf
+
+    trees = [
+        "(((A:1,B:1):1,C:2):1,(D:1,E:1):2);",
+        "(((A:1,C:1):1,B:2):1,(D:1,E:1):2);",
+        "((A:1,B:1):2,(C:1,(D:1,E:1):1):1);",
+    ]
+    names = ["t0", "t1", "t2"]
+    stage_events: list[tuple[float, str, str]] = []
+    compute_rf(
+        names, trees, [{}], [0, 0, 0], str(tmp_path / "rf.npy"),
+        is_rooted=True,
+        stage_progress=lambda f, p, lbl: stage_events.append((f, p, lbl)),
+    )
+    s_fracs = [f for f, _, _ in stage_events]
+    phases = [p for _, p, _ in stage_events]
+    assert s_fracs == sorted(s_fracs) and s_fracs[0] >= 0.60 and s_fracs[-1] <= 1.0
+    assert "rooted_facts" in phases and phases[-1] == "saving"
+
+    trees_path = tmp_path / "prog.trees"
+    trees_path.write_text("".join(f"{t}\n" for t in trees), encoding="utf-8")
+    dm = TreeManagerPandas()
+    process_nexus_trees_streaming(str(trees_path), dm, file_source="prog.trees")
+    dm.flush()
+    descs = [
+        {
+            "name": r.name,
+            "newick_offset": int(r.newick_offset),
+            "newick_length": int(r.newick_length),
+            "file_source": r.file_source,
+            "group_name": r.group_name,
+        }
+        for r in dm._trees.itertuples(index=False)
+    ]
+    prog_path = tmp_path / "rf.progress"
+    written: list[dict] = []
+    orig_write_text = Path.write_text
+
+    def spy_write_text(self, data, *args, **kwargs):
+        if self == prog_path:
+            written.append(json.loads(data))
+        return orig_write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", spy_write_text)
+    compute_rf_worker_entry(
+        tree_descriptors=descs,
+        source_file_paths={"prog.trees": str(trees_path)},
+        translate_maps={"prog.trees": dm.get_translate_map("prog.trees")},
+        save_path=str(tmp_path / "RF_PROG.npy"),
+        rf_name="RF_PROG",
+        is_rooted=True,
+        progress_path=str(prog_path),
+    )
+    assert not prog_path.exists()
+    w_phases = [d["phase"] for d in written]
+    w_fracs = [d["fraction"] for d in written]
+    assert w_fracs == sorted(w_fracs)
+    assert all(d["fraction"] <= 0.60 for d in written if d["phase"] == "computing")
+    assert "rooted_facts" in w_phases and w_phases[-1] == "saving"

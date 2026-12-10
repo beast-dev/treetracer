@@ -9,7 +9,7 @@ back across the process boundary.
 
 
 def compute_rf(names, newicks, translate_maps, map_indices, save_path,
-               is_rooted=True, progress=None):
+               is_rooted=True, progress=None, stage_progress=None):
     """Compute pairwise RF distances and persist compact clade snapshots.
 
     One ``rf_distance_with_sparse_snapshots_from_newick_iter`` call returns the
@@ -87,8 +87,15 @@ def compute_rf(names, newicks, translate_maps, map_indices, save_path,
     rooted_facts = None
     rooted_facts_status = "not_applicable_unrooted"
     if is_rooted:
+        rf_facts_progress = (
+            (lambda frac, label: stage_progress(0.60 + 0.35 * frac, "rooted_facts", label))
+            if stage_progress is not None
+            else None
+        )
         try:
-            rooted_facts = rooted_facts_from_sparse(sparse_snapshot)
+            rooted_facts = rooted_facts_from_sparse(
+                sparse_snapshot, progress=rf_facts_progress
+            )
             rooted_facts_status = "used"
         except ValueError as exc:
             # Rooted facts need strictly binary trees with finite heights.
@@ -119,12 +126,16 @@ def compute_rf(names, newicks, translate_maps, map_indices, save_path,
     distmat_dtype = (
         np.uint32 if (rf_matrix.size and int(rf_matrix.max()) > 65535) else np.uint16
     )
+    if stage_progress is not None:
+        stage_progress(0.95, "saving", "Saving RF matrix & snapshots…")
     wlog(f"compute_rf: saving {distmat_dtype.__name__} distmat to {save_path!r}")
     np.save(save_path, rf_matrix.astype(distmat_dtype, copy=False))
 
     # Save only the compact snapshot alongside the RF matrix. Rooted facts
     # already contain fixed-width sparse clade rows; all other inputs use CSR.
     snap_path = Path(save_path).with_name(Path(save_path).stem + "_snapshots.npz")
+    if stage_progress is not None:
+        stage_progress(0.97, "saving", "Saving RF matrix & snapshots…")
     wlog(f"compute_rf: saving snapshot .npz to {str(snap_path)!r}")
     if rooted_facts is not None:
         snapshot_arrays = rooted_facts_npz_payload(rooted_facts)

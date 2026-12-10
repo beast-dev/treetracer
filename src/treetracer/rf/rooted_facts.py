@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import threading
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -86,6 +88,7 @@ def _catalog_from_packed_clades(
     *,
     executor: ThreadPoolExecutor | None = None,
     n_workers: int = 1,
+    on_progress: Callable[[float], None] | None = None,
 ) -> CladeCatalog:
     """Build a :class:`CladeCatalog` from bit-packed clade rows in L2-sized chunks."""
     n_clades, n_bytes = packed_clades.shape
@@ -122,7 +125,11 @@ def _catalog_from_packed_clades(
         1, min(16_384, _PACKED_LUT_CHUNK_BYTES // max(1, n_bytes * 8))
     )
 
+    done_rows = 0
+    progress_lock = threading.Lock() if on_progress is not None else None
+
     def _fill_range(bounds: tuple[int, int]) -> None:
+        nonlocal done_rows
         r_start, r_end = bounds
         for r0 in range(r_start, r_end, chunk_rows):
             r1 = min(r0 + chunk_rows, r_end)
@@ -135,6 +142,10 @@ def _catalog_from_packed_clades(
             )
             np.bitwise_xor.reduce(lut_lo[col_idx, chunk], axis=1, out=h_lo[r0:r1])
             np.bitwise_xor.reduce(lut_hi[col_idx, chunk], axis=1, out=h_hi[r0:r1])
+            if on_progress is not None and progress_lock is not None and n_clades:
+                with progress_lock:
+                    done_rows += r1 - r0
+                    on_progress(done_rows / n_clades)
 
     if executor is None or n_workers <= 1 or n_clades < 8_192:
         _fill_range((0, n_clades))
@@ -148,7 +159,11 @@ def _catalog_from_packed_clades(
     return CladeCatalog(sizes=sizes, first=first, h_lo=h_lo, h_hi=h_hi)
 
 
-def rooted_facts_from_sparse(sparse: SparseSnapshot) -> RootedFactsSnapshot:
+def rooted_facts_from_sparse(
+    sparse: SparseSnapshot,
+    *,
+    progress: Callable[[float, str], None] | None = None,
+) -> RootedFactsSnapshot:
     """Derive MrHIPSTR's rooted facts from rooted CSR rows that carry branch lengths.
 
     Every tree must be strictly binary, which a rooted row shows by holding
@@ -183,6 +198,11 @@ def rooted_facts_from_sparse(sparse: SparseSnapshot) -> RootedFactsSnapshot:
         )
     columns = sparse.column_indices.reshape(n_trees, width)
     lengths = sparse.lengths.reshape(n_trees, width)
+    cat_progress = (
+        (lambda frac: progress(0.35 * frac, "Building clade catalog…"))
+        if progress is not None
+        else None
+    )
     derived = derive_rooted_facts(
         columns,
         lengths,
@@ -192,7 +212,9 @@ def rooted_facts_from_sparse(sparse: SparseSnapshot) -> RootedFactsSnapshot:
             n_taxa,
             executor=executor,
             n_workers=n_workers,
+            on_progress=cat_progress,
         ),
+        progress=progress,
     )
     if columns.flags.writeable:
         columns.setflags(write=False)

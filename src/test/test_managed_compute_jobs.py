@@ -836,6 +836,67 @@ def test_reconciler_drives_consensus_overlay_bars_from_progress_file(
     assert progress.fraction == 0.5
 
 
+def test_reconciler_drives_rf_bar_across_computing_rooted_facts_and_saving(
+    monkeypatch,
+    tmp_path,
+):
+    manager = JobManager(id_factory=lambda: "rf-stage-progress-job")
+    monkeypatch.setattr(job_reconcile, "job_manager", manager)
+    progress_path = tmp_path / "rf.progress"
+    reconcile = _registered_callback(
+        "reconcile_compute_job",
+        job_reconcile.register_job_reconciliation_callbacks,
+    )
+    which = ("rf", "mds")
+    bar_ids = [{"type": "compute-progress-bar", "which": w} for w in which]
+    label_ids = [{"type": "compute-progress-label", "which": w} for w in which]
+
+    cases = [
+        (
+            {"value": 500, "total": 1000, "fraction": 0.30, "phase": "computing"},
+            30.0,
+            "Computing RF: 500 / 1,000 pairs (30%)",
+        ),
+        (
+            {"fraction": 0.78, "phase": "rooted_facts", "label": "Deriving tree heights & splits…"},
+            78.0,
+            "Deriving tree heights & splits… (78%)",
+        ),
+        (
+            {"fraction": 0.96, "phase": "saving", "label": "Saving RF matrix & snapshots…"},
+            96.0,
+            "Saving RF matrix & snapshots… (96%)",
+        ),
+    ]
+
+    release = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        ref = manager.submit(executor, "rf", release.wait)
+        try:
+            for payload, exp_pct, exp_label in cases:
+                progress_path.write_text(json.dumps(payload), encoding="utf-8")
+                outputs = reconcile(
+                    1,
+                    ref.as_dict(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    {"busy": False},
+                    str(progress_path),
+                    None,
+                    bar_ids,
+                    label_ids,
+                    [],
+                )
+                assert outputs[3] == [exp_pct, no_update]
+                assert outputs[4] == [exp_label, no_update]
+                assert manager.snapshot(ref).progress.fraction == payload["fraction"]
+        finally:
+            release.set()
+
+
 def test_consensus_finalization_failure_reenables_origin_button(monkeypatch):
     manager = JobManager(id_factory=lambda: "consensus-failed-job")
     monkeypatch.setattr(consensus_tree_compute, "job_manager", manager)

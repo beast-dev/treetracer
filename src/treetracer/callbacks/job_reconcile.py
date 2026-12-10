@@ -158,19 +158,21 @@ def _read_rf_progress(ref: JobRef, progress_path: Any):
     except (OSError, ValueError, TypeError):
         return no_update, no_update
 
-    value = int(data.get("value", 0))
-    total = int(data.get("total", 0))
     fraction = max(0.0, min(float(data.get("fraction", 0.0)), 1.0))
     phase = str(data.get("phase", "computing"))
+    percentage = fraction * 100.0
+    label_override = data.get("label")
+    if label_override:
+        label = str(label_override)
+        job_manager.update_progress(ref, fraction, phase, label)
+        return percentage, f"{label} ({percentage:.0f}%)"
+
+    value = int(data.get("value", 0))
+    total = int(data.get("total", 0))
     job_manager.update_progress(ref, fraction, phase)
     if total == 0:
         return 0, "starting…"
-    percentage = fraction * 100.0
-    if phase == "finalizing":
-        label = f"{value:,} / {total:,} pairs — finalizing…"
-    else:
-        label = f"{value:,} / {total:,} pairs ({percentage:.1f}%)"
-    return percentage, label
+    return percentage, f"Computing RF: {value:,} / {total:,} pairs ({percentage:.0f}%)"
 
 
 def _read_phase_progress(ref: JobRef, progress_path: Any):

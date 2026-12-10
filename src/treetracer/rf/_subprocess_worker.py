@@ -144,38 +144,32 @@ def compute_rf_worker_entry(
     counter = None
     stop_event: Optional[threading.Event] = None
     writer: Optional[threading.Thread] = None
+    stage_progress = None
     if progress_path:
         import rapidtrees
         counter = rapidtrees.ProgressCounter()
         stop_event = threading.Event()
+        # Allocate continuous 0..1 bar budgets: rooted runs reserve 60-95% for
+        # rooted-facts derivation and 95-100% for disk saves; unrooted 0-95% + 95-100%.
+        rf_end = 0.60 if is_rooted else 0.95
+        pp = Path(progress_path)
 
         def _writer_loop():
-            pp = Path(progress_path)
             while not stop_event.is_set():
                 val = counter.value()
                 tot = counter.total()
-                frac = (val / tot) if tot > 0 else 0.0
-                # Once the pairwise loop hits 100%, rapidtrees is done
-                # but the worker still has to write the .npy + snapshot
-                # .npz to disk. Large sparse catalogs can still make this a
-                # measurable finalization step.
-                # Flip the phase so the UI shows "Finalizing…" instead
-                # of leaving the bar sitting at a static 100%.
-                phase = "finalizing" if (tot > 0 and val >= tot) else "computing"
+                raw_frac = (val / tot) if tot > 0 else 0.0
+                frac = min(max(raw_frac, 0.0), 1.0) * rf_end
                 try:
                     pp.write_text(json.dumps({
                         "value": val,
                         "total": tot,
-                        "fraction": min(max(frac, 0.0), 1.0),
-                        "phase": phase,
-                    }))
+                        "fraction": frac,
+                        "phase": "computing",
+                    }), encoding="utf-8")
                 except OSError:
                     # Transient disk hiccup — try again next tick.
                     pass
-                # No early-break when fraction hits 1.0 — keep emitting
-                # the "finalizing" phase until the parent sets
-                # stop_event (which happens after compute_rf returns
-                # from its disk-save work).
                 if stop_event.wait(0.1):
                     break
 
@@ -185,6 +179,39 @@ def compute_rf_worker_entry(
         writer.start()
         wlog(f"progress writer started for {progress_path!r}")
 
+        write_lock = threading.Lock()
+        rf_writer_stopped = False
+        last_write = 0.0
+        last_stage: tuple[str, str] | None = None
+        last_fraction = 0.0
+
+        def stage_progress(fraction: float, phase: str, label: str) -> None:
+            nonlocal rf_writer_stopped, last_write, last_stage, last_fraction
+            with write_lock:
+                if not rf_writer_stopped:
+                    stop_event.set()
+                    writer.join(timeout=1.0)
+                    rf_writer_stopped = True
+                now = time.monotonic()
+                key = (phase, label)
+                if key == last_stage and now - last_write < 0.1:
+                    return
+                last_stage = key
+                last_write = now
+                clamped = max(last_fraction, min(max(float(fraction), 0.0), 1.0))
+                last_fraction = clamped
+                try:
+                    pp.write_text(
+                        json.dumps({
+                            "fraction": clamped,
+                            "phase": phase,
+                            "label": label,
+                        }),
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    pass
+
     wlog(
         f"calling compute_rf: n_trees={len(names)}, "
         f"n_translate_maps={len(map_list)}, is_rooted={is_rooted}, "
@@ -193,9 +220,12 @@ def compute_rf_worker_entry(
     compute_t0 = time.time()
     newick_stream = _iter_newicks()
     try:
+        rf_kwargs = {"is_rooted": is_rooted, "progress": counter}
+        if stage_progress is not None:
+            rf_kwargs["stage_progress"] = stage_progress
         result_names, compute_elapsed, rf_details = compute_rf(
             names, newick_stream, map_list, map_indices, save_path,
-            is_rooted=is_rooted, progress=counter,
+            **rf_kwargs,
         )
     finally:
         newick_stream.close()

@@ -1,7 +1,7 @@
 """Pure-Python newick parser and rectangular tree layout engine.
 
 Produces (x, y) coordinates for every node in a rooted, time-calibrated
-tree, suitable for drawing with Plotly go.Scatter.
+tree, suitable for drawing with Plotly go.Scattergl.
 
 Layout convention
 -----------------
@@ -514,6 +514,7 @@ def build_tree_traces(
     highlight:   set[str] | None = None,
     label_side:  str  = "right",   # "right" | "left"
     show_labels: bool = True,
+    show_tips:   bool = True,
 ) -> list[dict]:
     """Build Plotly trace dicts for a rectangular tree layout.
 
@@ -525,13 +526,13 @@ def build_tree_traces(
         highlight:  Set of tip names to colour red.  Others are grey.
         label_side: Which side to draw tip labels.
         show_labels: Whether to draw tip name annotations.
+        show_tips:  Whether to emit tip marker traces (False = branches only).
 
     Returns:
-        List of Plotly trace dicts (go.Scatter-compatible).
+        List of Plotly trace dicts (go.Scattergl-compatible).
     """
     highlight = highlight or set()
     nodes     = _collect_nodes(root)
-    tips      = [n for n in nodes if n.is_tip]
 
     def tx(x: float) -> float:
         scaled = x * x_scale
@@ -553,7 +554,7 @@ def build_tree_traces(
             branch_y += [min(ys),    max(ys),     None]
 
     traces = [dict(
-        type="scatter",
+        type="scattergl",
         x=branch_x, y=branch_y,
         mode="lines",
         line=dict(color="#888888", width=1),
@@ -561,7 +562,11 @@ def build_tree_traces(
         showlegend=False,
     )]
 
+    if not show_tips:
+        return traces
+
     # ── Tip markers ─────────────────────────────────────────────────────────
+    tips = [n for n in nodes if n.is_tip]
     tip_x_hi, tip_y_hi, tip_names_hi = [], [], []
     tip_x_lo, tip_y_lo, tip_names_lo = [], [], []
 
@@ -577,7 +582,7 @@ def build_tree_traces(
 
     if tip_x_lo:
         traces.append(dict(
-            type="scatter",
+            type="scattergl",
             x=tip_x_lo, y=tip_y_lo,
             mode="markers",
             marker=dict(color="#aaaaaa", size=6),
@@ -588,7 +593,7 @@ def build_tree_traces(
 
     if tip_x_hi:
         traces.append(dict(
-            type="scatter",
+            type="scattergl",
             x=tip_x_hi, y=tip_y_hi,
             mode="markers",
             marker=dict(color="#e63946", size=8),

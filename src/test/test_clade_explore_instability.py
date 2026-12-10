@@ -292,6 +292,20 @@ def test_range_sliders_layout_and_dynamic_size_bounds():
     assert instab_slider.max == 1.0
     assert instab_slider.minRange == 0.0
     assert list(instab_slider.value) == [0.0, 1.0]
+    clade_toggle = by_id["tanglegram-clade-toggle"]
+    assert isinstance(clade_toggle, dmc.Switch)
+    assert clade_toggle.label == "Connect clade"
+    assert clade_toggle.checked is False
+    for btn_id in ("export-clade-scatter-button", "export-clade-tanglegram-button"):
+        btn = by_id[btn_id]
+        assert isinstance(btn, dmc.Button)
+        assert btn.children == "Export"
+        assert btn.disabled is True
+
+    scatter_exp = _registered_callback("toggle_clade_scatter_export_button")
+    tangle_exp = _registered_callback("toggle_clade_tanglegram_export_button")
+    assert scatter_exp(None) is True
+    assert tangle_exp(None) is True and tangle_exp(["u1", "u2"]) is False
 
     sync_bounds = _registered_callback("sync_clade_size_slider_bounds")
 
@@ -300,6 +314,7 @@ def test_range_sliders_layout_and_dynamic_size_bounds():
         "k-big",
         {"records": [{"clade_size": 2}, {"clade_size": 120}]},
     )
+    assert scatter_exp("k-big") is False
     new_max, marks, new_val = sync_bounds("k-big", [5, 50], 50)
     assert new_max == 120
     assert marks[0]["value"] == 2 and marks[-1]["value"] == 120
@@ -730,73 +745,165 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         draw_cb = _registered_callback("draw_tanglegram")
         comp_cb = _registered_callback("toggle_complement_highlights")
         sister_cb = _registered_callback("toggle_sister_connectors")
+        clade_conn_cb = _registered_callback("toggle_clade_connectors")
 
         tip_click = {"kind": "tip", "taxon": "R", "result_key": "k-tang", "_t": 1}
-        # Tip mode with Connect sisters OFF: origin sister branches/tips/MRCA diamonds, connectors empty, complement disabled.
-        fig, pair, title, comp_disabled = draw_cb(tip_click, uid1, uid2, 1, None, False, False)
-        assert pair == [uid1, uid2] and comp_disabled is True and len(fig.data) == 19
-        assert ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT < ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT < ce._TANGLEGRAM_CONNECTORS
+        # Tip mode with Connect sisters OFF: origin sister branches/MRCA diamonds, no backbone or sister tip markers, clade-only toggles disabled.
+        fig, pair, title, comp_disabled, clade_disabled = draw_cb(tip_click, uid1, uid2, 1, None, False, False, False)
+        assert pair == [uid1, uid2] and comp_disabled is True and clade_disabled is True and len(fig.data) == ce._TANGLEGRAM_N_TRACES == 19
+        assert all(t.type == "scattergl" for t in fig.data)
+        assert fig.data[0].mode == "lines" and fig.data[1].mode == "lines"
+        rethemed = _registered_callback("retheme_clade_tanglegram")("plotly_dark", fig.to_dict())
+        assert all(t.type == "scattergl" for t in rethemed.data)
+        assert ce._tanglegram_height(1, 100_000) == ce._TANGLEGRAM_DEFAULT_MAX_HEIGHT
+        assert ce._tanglegram_height(2, 100_000) == ce._TANGLEGRAM_WEBGL_MAX_HEIGHT
+        assert ce._tanglegram_height(3, 200) == 660
+        assert (
+            ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED
+            < ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT
+            < ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT
+            < ce._TANGLEGRAM_CONNECTORS
+        )
+        assert fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED].line.width == 1.0
         assert fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT].line.width == 1.0
         assert fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT].line.width == 1.0
-        assert len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT].x) == len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT].x) == 0
+        assert fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED].marker.color == ce._TIP_SISTER_ACCENT_SHARED
+        assert (
+            len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED].x)
+            == len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT].x)
+            == len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT].x)
+            == 0
+        )
         assert list(fig.data[ce._TANGLEGRAM_HIGHLIGHT_LEFT].text) == list(fig.data[ce._TANGLEGRAM_HIGHLIGHT_RIGHT].text) == ["R"]
         assert len(fig.data[ce._TANGLEGRAM_CONNECTORS].x) == 3 and len(fig.data[ce._TANGLEGRAM_MRCA_SUBTREE].x) == 0
         assert len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].x) > 0 and len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].x) > 0
-        assert list(fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT].text) == ["A", "B"]
-        assert list(fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT].text) == ["E"]
+        assert fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].line.color == ce._TIP_SISTER_ACCENT_LEFT
+        assert fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].line.color != ce._MRCA_ACCENT
+        assert fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].line.color == ce._TIP_SISTER_ACCENT
+        assert all(x <= 1.0 for x in fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].x if x is not None)
+        assert all(x >= 1.6 for x in fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].x if x is not None)
+        assert len(fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED].x) == 0
+        assert len(fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT].x) == 0
+        assert len(fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT].x) == 0
         assert list(fig.data[ce._TANGLEGRAM_SISTER_MRCA_LEFT].text) == ["G1 sister MRCA — 2 tips"]
         assert list(fig.data[ce._TANGLEGRAM_SISTER_MRCA_RIGHT].text) == ["G2 sister MRCA — 1 tip"]
         assert "0.88" in str(title)
 
-        # Clade complement no-ops in tip mode, and both toggles no-op on mismatched/unrendered pairs.
+        # Clade-only toggles no-op in tip mode, and all toggles no-op on mismatched/unrendered pairs.
         assert comp_cb(True, tip_click, uid1, uid2, [uid1, uid2]) is no_update
+        assert clade_conn_cb(True, tip_click, uid1, uid2, [uid1, uid2]) is no_update
         assert sister_cb(True, tip_click, uid1, uid2, None) is no_update
         assert sister_cb(True, tip_click, uid1, uid2, [uid1, "other-uid"]) is no_update
 
-        # Connect sisters ON in tip mode: connects G1 sister (A, B) & G2 sister (E), intact landing branches + MRCAs.
+        # Connect sisters ON in tip mode for R: disjoint G1 sister (A, B) & G2 sister (E) -> empty shared bucket; branches & MRCA stay on origin side only.
         on_ops = _patch_ops(sister_cb(True, tip_click, uid1, uid2, [uid1, uid2]))
+        assert on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")] == []
+        assert on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "x")] == []
         assert len(on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]) == 6
         assert len(on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")]) == 3
         assert len(on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")]) == 4
         assert len(on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "x")]) == 2
-        assert len(on_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_LEFT, "x")]) > len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].x)
-        assert len(on_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_RIGHT, "x")]) > len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].x)
-        assert on_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "text")] == ["G1 sister MRCA — 2 tips"] * 2
-        assert on_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_RIGHT, "text")] == ["G2 sister MRCA — 1 tip"] * 2
+        assert len(on_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_LEFT, "x")]) == len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].x)
+        assert len(on_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_RIGHT, "x")]) == len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].x)
+        assert all(x <= 1.0 for x in on_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_LEFT, "x")] if x is not None)
+        assert all(x >= 1.6 for x in on_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_RIGHT, "x")] if x is not None)
+        assert on_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "text")] == ["G1 sister MRCA — 2 tips"]
+        assert on_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_RIGHT, "text")] == ["G2 sister MRCA — 1 tip"]
 
-        # Connect sisters OFF in tip mode hides connectors and keeps origin-side sister branches/tips/MRCA.
+        # Overlapping sisters partition into strictly disjoint shared (amber) / G1-only (purple) / G2-only (green) buckets:
+        # Tip C: G1 sister {A, B, R}, G2 sister {A, B} -> shared={A, B}, G1-only={R}, G2-only={}.
+        c_ops = _patch_ops(sister_cb(True, {"kind": "tip", "taxon": "C", "result_key": "k-tang", "_t": 10}, uid1, uid2, [uid1, uid2]))
+        assert set(c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "text")]) == {"A", "B"}
+        assert len(c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "x")]) == 4
+        assert len(c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")]) == 6
+        assert c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "text")] == ["R", "R"]
+        assert len(c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]) == 3
+        assert c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "x")] == []
+        assert c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")] == []
+        # Tip D: G1 sister {E}, G2 sister {E, R} -> shared={E}, G1-only={}, G2-only={R}.
+        d_ops = _patch_ops(sister_cb(True, {"kind": "tip", "taxon": "D", "result_key": "k-tang", "_t": 11}, uid1, uid2, [uid1, uid2]))
+        assert d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "text")] == ["E", "E"]
+        assert len(d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")]) == 3
+        assert d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")] == []
+        assert d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")] == []
+        assert d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "text")] == ["R", "R"]
+        assert len(d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")]) == 3
+        # Tip A: identical sister {B} in both trees -> drawn once in shared amber, empty G1/G2-only traces.
+        a_ops = _patch_ops(sister_cb(True, {"kind": "tip", "taxon": "A", "result_key": "k-tang", "_t": 12}, uid1, uid2, [uid1, uid2]))
+        assert a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "text")] == ["B", "B"]
+        assert len(a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")]) == 3
+        assert a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")] == a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "x")] == []
+        assert a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")] == a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")] == []
+
+        # Connect sisters OFF in tip mode hides connectors and sister tip markers while keeping origin branches/MRCA.
         off_ops = _patch_ops(sister_cb(False, tip_click, uid1, uid2, [uid1, uid2]))
-        assert off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")] == off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")] == []
-        assert len(off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")]) == 2
-        assert len(off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "x")]) == 1
+        assert (
+            off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")]
+            == off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]
+            == off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")]
+            == []
+        )
+        assert off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "x")] == []
+        assert off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")] == []
+        assert off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "x")] == []
         assert off_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "text")] == ["G1 sister MRCA — 2 tips"]
 
-        # Clade mode ({A, B}, monophyletic in BOTH trees): Connect sisters OFF clears sister traces & re-enables complement.
+        # Clade mode ({A, B}, monophyletic in BOTH trees): default Connect clade OFF shows blue subtrees without red tips or connectors.
         clade_both = {"kind": "clade", "split_id": 0, "result_key": "k-tang", "_t": 2}
         assert comp_cb(False, clade_both, uid1, uid2, [uid1, "other-uid"]) is no_update
-        patch_clade, pair2, _, comp_disabled_clade = draw_cb(clade_both, uid1, uid2, 1, [uid1, uid2], False, False)
-        assert pair2 is no_update and comp_disabled_clade is False
+        assert clade_conn_cb(True, clade_both, uid1, uid2, [uid1, "other-uid"]) is no_update
+        patch_clade, pair2, _, comp_disabled_clade, clade_disabled_clade = draw_cb(
+            clade_both, uid1, uid2, 1, [uid1, uid2], False, False, False
+        )
+        assert pair2 is no_update and comp_disabled_clade is False and clade_disabled_clade is False
         clade_ops = _patch_ops(patch_clade)
         assert all(clade_ops[("data", idx, "x")] == [] for idx in ce._TANGLEGRAM_SISTER_INDICES)
-        assert len(clade_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")]) == 2
+        assert len(clade_ops[("data", ce._TANGLEGRAM_MRCA_SUBTREE, "x")]) > 0
+        assert clade_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")] == []
+        assert clade_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_RIGHT, "x")] == []
+        assert clade_ops[("data", ce._TANGLEGRAM_CONNECTORS, "x")] == []
 
-        # Connect sisters ON for {A, B}: colors G1 sister (R) & G2 sister (C) branches + MRCAs + connectors.
+        # Connect clade ON/OFF toggles red tip circles and connectors in place and persists across clade clicks.
+        cc_on_ops = _patch_ops(clade_conn_cb(True, clade_both, uid1, uid2, [uid1, uid2]))
+        assert len(cc_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")]) == 2
+        assert len(cc_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_RIGHT, "x")]) == 2
+        assert len(cc_on_ops[("data", ce._TANGLEGRAM_CONNECTORS, "x")]) == 6
+        cc_off_ops = _patch_ops(clade_conn_cb(False, clade_both, uid1, uid2, [uid1, uid2]))
+        assert cc_off_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")] == []
+        assert cc_off_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_RIGHT, "x")] == []
+        assert cc_off_ops[("data", ce._TANGLEGRAM_CONNECTORS, "x")] == []
+        patch_clade_on, _, _, _, _ = draw_cb(clade_both, uid1, uid2, 1, [uid1, uid2], False, False, True)
+        clade_on_ops = _patch_ops(patch_clade_on)
+        assert len(clade_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")]) == 2
+        assert len(clade_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_RIGHT, "x")]) == 2
+        assert len(clade_on_ops[("data", ce._TANGLEGRAM_CONNECTORS, "x")]) == 6
+
+        # Connect sisters ON for {A, B}: colors G1 sister (R, left only) & G2 sister (C, right only) branches + origin MRCAs + connectors.
         cs_ops = _patch_ops(sister_cb(True, clade_both, uid1, uid2, [uid1, uid2]))
         assert cs_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "text")] == ["R", "R"]
         assert cs_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "text")] == ["C", "C"]
         assert len(cs_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_LEFT, "x")]) > 0 and len(cs_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_RIGHT, "x")]) > 0
-        assert cs_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "text")] == ["G1 sister MRCA — 1 tip"] * 2
-        assert cs_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_RIGHT, "text")] == ["G2 sister MRCA — 1 tip"] * 2
+        assert all(x <= 1.0 for x in cs_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_LEFT, "x")] if x is not None)
+        assert all(x >= 1.6 for x in cs_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_RIGHT, "x")] if x is not None)
+        assert cs_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "text")] == ["G1 sister MRCA — 1 tip"]
+        assert cs_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_RIGHT, "text")] == ["G2 sister MRCA — 1 tip"]
         assert len(cs_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]) == len(cs_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")]) == 3
 
-        # Clade mode ({A, B, R}, monophyletic ONLY in G1, broken in G2): only blue G1 sister (C) drawn.
+        # Clade mode ({A, B, R}, monophyletic ONLY in G1, broken in G2): only purple G1 sister (C) drawn.
         clade_g1_only = {"kind": "clade", "split_id": 1, "result_key": "k-tang", "_t": 3}
         g1_ops = _patch_ops(sister_cb(True, clade_g1_only, uid1, uid2, [uid1, uid2]))
         assert g1_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "text")] == ["C", "C"]
         assert len(g1_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_LEFT, "x")]) > 0
-        assert len(g1_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "x")]) == 2
+        assert len(g1_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "x")]) == 1
         assert len(g1_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]) == 3
-        for idx in (ce._TANGLEGRAM_SISTER_BRANCH_RIGHT, ce._TANGLEGRAM_SISTER_MRCA_RIGHT, ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT):
+        for idx in (
+            ce._TANGLEGRAM_SISTER_BRANCH_RIGHT,
+            ce._TANGLEGRAM_SISTER_MRCA_RIGHT,
+            ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED,
+            ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED,
+            ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT,
+            ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT,
+        ):
             assert g1_ops[("data", idx, "x")] == []
 
         # Complement toggle ON/OFF on broken clade {A, B, R} uses complement-only helper cleanly.
@@ -807,8 +914,10 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert comp_off_ops[("data", ce._TANGLEGRAM_COMPLEMENT_CONN, "x")] == []
 
         # Dismissing selection (click_data=None) Patches all dynamic overlays back to [].
-        patch_clear, pair3, title_clear, comp_disabled_clear = draw_cb(None, uid1, uid2, 1, [uid1, uid2], False, True)
-        assert pair3 is no_update and title_clear == "" and comp_disabled_clear is False
+        patch_clear, pair3, title_clear, comp_disabled_clear, clade_disabled_clear = draw_cb(
+            None, uid1, uid2, 1, [uid1, uid2], False, True, True
+        )
+        assert pair3 is no_update and title_clear == "" and comp_disabled_clear is False and clade_disabled_clear is False
         clear_ops = _patch_ops(patch_clear)
         assert all(clear_ops[("data", idx, "x")] == [] for idx in ce._TANGLEGRAM_DYNAMIC_INDICES)
     finally:

@@ -35,6 +35,21 @@ def _toolbar_switch(switch_id, label, color, tooltip):
     )
 
 
+def _export_svg_button(button_id):
+    return dmc.Tooltip(
+        dmc.Button(
+            "Export",
+            id=button_id,
+            variant="light",
+            size="xs",
+            disabled=True,
+            leftSection=icon("tabler:download", size=20),
+            **{"aria-label": "Export SVG"},
+        ),
+        label="Export SVG",
+    )
+
+
 def _add_clade_freq_panel():
     """Output paper for the Clade Frequency Comparison feature.
 
@@ -124,6 +139,15 @@ def _add_clade_freq_panel():
             [
                 dmc.GridCol(
                     [
+                        dmc.Group(
+                            [
+                                dmc.Text("Clade Frequencies", fw=600, size="sm"),
+                                _export_svg_button("export-clade-scatter-button"),
+                            ],
+                            justify="space-between",
+                            align="center",
+                            mb=4,
+                        ),
                         dmc.Group(
                             [
                                 dmc.Text(
@@ -231,14 +255,21 @@ def _add_clade_freq_panel():
                 dmc.Group(
                     [
                         _toolbar_switch(
-                            "tanglegram-sister-toggle", "Connect sisters", "blue",
-                            "Connect G1 (blue) and G2 (green) immediate sister clades across both trees (monophyletic sides only)",
+                            "tanglegram-clade-toggle", "Connect clade", "red",
+                            "Highlight and connect tips of the selected clade across both trees",
+                        ),
+                        dmc.Divider(orientation="vertical", h=16),
+                        _toolbar_switch(
+                            "tanglegram-sister-toggle", "Connect sisters", "grape",
+                            "Connect immediate sister clades across both trees: shared (amber), G1-only (purple), G2-only (green) (monophyletic sides only)",
                         ),
                         dmc.Divider(orientation="vertical", h=16),
                         _toolbar_switch(
                             "tanglegram-complement-toggle", "Clade complement", "green",
                             "Highlight tips inside the MRCA that are not part of the selected clade",
                         ),
+                        dmc.Divider(orientation="vertical", h=16),
+                        _export_svg_button("export-clade-tanglegram-button"),
                     ],
                     className="tt-tanglegram-toolbar",
                     gap="lg", align="center", justify="center", wrap="wrap",

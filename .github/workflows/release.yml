@@ -97,6 +97,31 @@ jobs:
             - name: Briefcase build
               run: uv run --no-sync briefcase build ${{ matrix.target }} ${{ matrix.format }} --no-input
 
+            - name: Smoke-test bundled app startup
+              shell: bash
+              run: |
+                  uv run --no-sync python -I -S - << 'EOF'
+                  import sys
+                  from pathlib import Path
+
+                  pkg_dirs = list(Path("build/treetracer").rglob("app_packages"))
+                  assert len(pkg_dirs) == 1, f"expected 1 app_packages dir, found {pkg_dirs}"
+                  res = pkg_dirs[0].parent.resolve()
+                  sys.path[:0] = [str(res / "app"), str(res / "app_packages")]
+
+                  import treetracer
+                  import webview
+                  from treetracer import peartree_view
+                  from treetracer.app import create_dash_app, register_callbacks
+
+                  assert str(res) in treetracer.__file__, treetracer.__file__
+                  assert str(res) in webview.__file__, webview.__file__
+                  app = create_dash_app()
+                  register_callbacks(app)
+                  peartree_view.register_routes(app.server)
+                  print(f"Bundle startup smoke test passed ({res})")
+                  EOF
+
             - name: Briefcase package
               run: uv run --no-sync briefcase package ${{ matrix.target }} ${{ matrix.format }} --no-input ${{ matrix.package-args }}
 

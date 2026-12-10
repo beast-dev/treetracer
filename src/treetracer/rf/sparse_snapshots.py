@@ -558,12 +558,24 @@ def _normalise_rows(
     rows: Sequence[int],
 ) -> np.ndarray:
     values = np.asarray(rows)
+    if values.ndim == 1 and values.size == 0 and not isinstance(rows, np.ndarray):
+        return np.empty(0, dtype=np.intp)
     if values.ndim != 1 or values.dtype.kind not in "iu":
         raise TypeError("sparse snapshot row selection must be integer-valued")
     values = values.astype(np.intp, copy=False)
     if np.any(values < 0) or np.any(values >= sparse_snapshot.n_trees):
         raise IndexError("sparse snapshot row selection is outside the tree range")
     return values
+
+
+def _count_dtype(n_rows: int) -> np.dtype:
+    if n_rows <= 0xFF:
+        return np.dtype(np.uint8)
+    if n_rows <= 0xFFFF:
+        return np.dtype(np.uint16)
+    if n_rows <= 0xFFFFFFFF:
+        return np.dtype(np.uint32)
+    return np.dtype(np.int64)
 
 
 def count_sparse_columns(
@@ -583,27 +595,39 @@ def count_sparse_columns(
         return counts
 
     requested = np.asarray(columns)
+    if (
+        requested.ndim == 1
+        and requested.size == 0
+        and not isinstance(columns, np.ndarray)
+    ):
+        return np.zeros(0, dtype=np.int64)
     if requested.ndim != 1 or requested.dtype.kind not in "iu":
         raise TypeError("requested sparse columns must be integer-valued")
-    requested = requested.astype(np.uint32, copy=False)
-    if len(requested) and (
-        np.any(requested >= sparse_snapshot.n_clades)
-        or len(np.unique(requested)) != len(requested)
+    if not len(requested):
+        return np.zeros(0, dtype=np.int64)
+    if np.any(requested < 0) or np.any(requested >= sparse_snapshot.n_clades):
+        raise IndexError(
+            "requested sparse columns must be unique and inside the catalog"
+        )
+    requested_u32 = requested.astype(np.uint32, copy=False)
+    is_strictly_ascending = len(requested_u32) <= 1 or bool(
+        np.all(requested_u32[:-1] < requested_u32[1:])
+    )
+    if not is_strictly_ascending and len(np.unique(requested_u32)) != len(
+        requested_u32
     ):
         raise IndexError(
             "requested sparse columns must be unique and inside the catalog"
         )
-    counts = np.zeros(len(requested), dtype=np.int64)
-    if not len(requested):
-        return counts
+    if not len(row_ids):
+        return np.zeros(len(requested_u32), dtype=np.int64)
+    # Every validated CSR row holds unique column IDs, so indexed accumulation
+    # into the narrowest unsigned counter matches per-row membership exactly
+    # without O(rows * |columns| * log(n_taxa)) binary searches.
+    full = np.zeros(sparse_snapshot.n_clades, dtype=_count_dtype(len(row_ids)))
     for row in row_ids:
-        row_columns = sparse_snapshot.row_columns(int(row))
-        positions = np.searchsorted(row_columns, requested)
-        valid = positions < len(row_columns)
-        matches = np.zeros(len(requested), dtype=bool)
-        matches[valid] = row_columns[positions[valid]] == requested[valid]
-        counts[matches] += 1
-    return counts
+        full[sparse_snapshot.row_columns(int(row))] += 1
+    return full[requested_u32].astype(np.int64)
 
 
 def dense_presence_from_sparse(

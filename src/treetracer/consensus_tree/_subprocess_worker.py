@@ -168,6 +168,7 @@ def compute_consensus_tree_worker_entry(
     is_rooted: bool = True,
     summary_method: str = "mrhipstr",
     progress_path: Optional[str] = None,
+    include_counts: bool = True,
 ) -> Dict[str, Any]:
     """Compute an MCC or MrHIPSTR summary and assemble its NEXUS bytes.
 
@@ -344,6 +345,7 @@ def compute_consensus_tree_worker_entry(
                 rooted_facts=rooted_facts,
                 sparse_snapshot=sparse_presence,
                 stage=stage,
+                include_counts=include_counts,
             )
         else:
             # Preserve the original MCC objective and source-line
@@ -473,7 +475,7 @@ def compute_consensus_tree_worker_entry(
         "summary_tree_name": str(consensus_tree_record["name"]),
         "log_clade_credibility": float(log_clade_cred),
         "majority_clade_count": None,
-        "counts": counts,
+        "counts": counts if include_counts else None,
         "cols_in_consensus_tree": cols_in_consensus_tree,
         "negative_branch_count": 0,
         "minimum_branch_length": None,
@@ -501,6 +503,8 @@ def _build_mrhipstr_worker_payload(
 ) -> Dict[str, Any]:
     """Assemble the MrHIPSTR statistics dict and worker return payload."""
     import statistics
+
+    import numpy as np
 
     if len(selected_internal_frequencies) != n_tips - 1:
         raise RuntimeError(
@@ -531,7 +535,7 @@ def _build_mrhipstr_worker_payload(
         "summary_tree_name": "MrHIPSTR",
         "log_clade_credibility": float(topology.log_clade_credibility),
         "majority_clade_count": int(topology.majority_clade_count),
-        "counts": counts,
+        "counts": None if counts is None else np.asarray(counts, dtype=np.int32),
         "cols_in_consensus_tree": topology.cols_in_consensus_tree,
         "negative_branch_count": int(exported.negative_branch_count),
         "minimum_branch_length": None if min_bl is None else float(min_bl),
@@ -550,6 +554,7 @@ def _compute_mrhipstr_from_sdag(
     profile: Dict[str, Any],
     wlog: Any,
     stage: Any,
+    include_counts: bool = True,
 ) -> Dict[str, Any]:
     """Run integer-ID sDAG MrHIPSTR directly from persisted rooted facts."""
     import numpy as np
@@ -612,7 +617,7 @@ def _compute_mrhipstr_from_sdag(
     return _build_mrhipstr_worker_payload(
         exported=exported,
         topology=topology,
-        counts=summary.counts,
+        counts=summary.counts if include_counts else None,
         n_trees=summary.n_trees,
         n_tips=summary.n_taxa,
         total_unique_clades=int(np.count_nonzero(active_internal)) + 1,
@@ -644,6 +649,7 @@ def _compute_mrhipstr_result(
     rooted_facts: Any = None,
     sparse_snapshot: Any = None,
     stage: Any = _progress_reporter(None),
+    include_counts: bool = True,
 ) -> Dict[str, Any]:
     """Run MrHIPSTR from rooted facts (sDAG) or fall back to source Newicks."""
     if rooted_facts is not None:
@@ -655,6 +661,7 @@ def _compute_mrhipstr_result(
             profile=profile,
             wlog=wlog,
             stage=stage,
+            include_counts=include_counts,
         )
 
     import time
@@ -768,7 +775,7 @@ def _compute_mrhipstr_result(
     return _build_mrhipstr_worker_payload(
         exported=exported,
         topology=topology,
-        counts=selected_counts.counts,
+        counts=selected_counts.counts if include_counts else None,
         n_trees=source_summary.n_trees,
         n_tips=catalog.n_taxa,
         total_unique_clades=len(internal_clades),

@@ -658,6 +658,7 @@ def test_consensus_submit_carries_mrhipstr_method_to_worker_and_context(
     assert submitted["args"][2] is consensus_tree_compute.persistent_worker.submit_job
     assert submitted["args"][3] == "compute_consensus_tree"
     assert submitted["kwargs"]["summary_method"] == "mrhipstr"
+    assert submitted["kwargs"]["include_counts"] is False
     assert submitted["kwargs"]["metadata"]["summary_method"] == "mrhipstr"
     # The overlay's bar starts from a fresh 0% file next to the snapshot.
     progress_path = str(tmp_path / "consensus.progress")

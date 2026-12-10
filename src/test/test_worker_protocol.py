@@ -7,6 +7,7 @@ import socket
 import pytest
 
 from treetracer.worker_protocol import (
+    MAX_FRAME_BYTES,
     HeartbeatEmitter,
     WorkerConnectionClosed,
     WorkerProtocolError,
@@ -16,6 +17,7 @@ from treetracer.worker_protocol import (
 
 
 def test_framed_mapping_round_trip():
+    assert MAX_FRAME_BYTES == 256 * 1024 * 1024
     parent, worker = socket.socketpair()
     try:
         send_message(parent, {"job": "compute_rf", "kwargs": {"n": 3}})

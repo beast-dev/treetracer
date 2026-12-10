@@ -211,6 +211,25 @@ def _run_persistent_worker() -> int:
         wlog("sending result response")
         try:
             send_message(sock, response, lock=heartbeat.send_lock)
+        except WorkerProtocolError as e:
+            wlog(f"result frame exceeds protocol limit: {e}")
+            try:
+                send_message(
+                    sock,
+                    {
+                        "type": "result",
+                        "ok": False,
+                        "error": f"{type(e).__name__}: {e}",
+                        "traceback": traceback.format_exc(),
+                    },
+                    lock=heartbeat.send_lock,
+                )
+            except (OSError, WorkerProtocolError) as send_err:
+                wlog(
+                    "FATAL: failed to send protocol error: "
+                    f"{type(send_err).__name__}: {send_err}"
+                )
+                return 1
         except OSError as e:
             wlog(f"FATAL: sendall failed: {type(e).__name__}: {e}")
             return 1

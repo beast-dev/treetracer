@@ -417,3 +417,98 @@ def test_mrhipstr_worker_round_trips_repository_fixture(
     assert len(result["cols_in_consensus_tree"]) == (
         2 * len(sparse.leaf_names) - 2
     )
+
+
+def test_include_counts_false_omits_counts_with_exact_parity_across_paths(tmp_path):
+    from treetracer.clade_freq._subprocess_worker import (
+        compute_clade_frequencies_worker_entry,
+    )
+    from treetracer.rf.rooted_facts import (
+        rooted_facts_from_sparse,
+        rooted_facts_npz_payload,
+    )
+
+    kwargs_sparse, _ = _build_worker_inputs(tmp_path, rooted=True)
+    newicks = [
+        "((1:1,2:1):1,(3:1,4:1):1):0;",
+        "((1:1,2:1):1,(3:1,4:1):1):0;",
+        "((1:1,3:1):1,(2:1,4:1):1):0;",
+    ]
+    translate = kwargs_sparse["translate_maps"]["posterior.trees"]
+    _, _, sparse_bl = rf_distance_with_sparse_snapshots_from_newick_iter(
+        kwargs_sparse["full_distmat_names"],
+        iter(newicks),
+        [translate],
+        [0] * len(newicks),
+        rooted=True,
+        lengths=True,
+    )
+    rooted_facts = rooted_facts_from_sparse(sparse_bl)
+    rf_snap_path = tmp_path / "RF_ROOTED_FACTS_snapshots.npz"
+    np.savez(rf_snap_path, **rooted_facts_npz_payload(rooted_facts))
+    kwargs_rf = {**kwargs_sparse, "snapshots_path": str(rf_snap_path)}
+
+    mr_rf = compute_consensus_tree_worker_entry(**kwargs_rf, summary_method="mrhipstr")
+    mr_sp = compute_consensus_tree_worker_entry(**kwargs_sparse, summary_method="mrhipstr")
+    mcc_rf = compute_consensus_tree_worker_entry(**kwargs_rf, summary_method="mcc")
+    assert mr_rf["counts"].dtype == np.int32
+    assert mcc_rf["counts"].dtype == np.int32
+
+    for method, kw, ref in (
+        ("mrhipstr", kwargs_rf, mr_rf),
+        ("mrhipstr", kwargs_sparse, mr_sp),
+        ("mcc", kwargs_rf, mcc_rf),
+    ):
+        no_counts = compute_consensus_tree_worker_entry(
+            **kw, summary_method=method, include_counts=False
+        )
+        assert set(no_counts) == _RESULT_KEYS
+        assert no_counts["counts"] is None
+        for field in (
+            "nexus_bytes",
+            "summary_method",
+            "height_method",
+            "summary_tree_name",
+            "log_clade_credibility",
+            "majority_clade_count",
+            "cols_in_consensus_tree",
+            "negative_branch_count",
+            "minimum_branch_length",
+            "mcc_statistics",
+            "snapshot_input_mode",
+            "missing_taxa",
+        ):
+            assert no_counts[field] == ref[field]
+        if ref["mrhipstr_statistics"] is not None:
+            for k, v in ref["mrhipstr_statistics"].items():
+                if k != "topology_seconds":
+                    assert no_counts["mrhipstr_statistics"][k] == v
+
+    # Parity between cached-counts Compare and on-demand Compare (counts=None).
+    cols = sorted(mr_rf["cols_in_consensus_tree"])
+    full_names = kwargs_rf["full_distmat_names"]
+    cached_cmp = compute_clade_frequencies_worker_entry(
+        snapshots_path=str(rf_snap_path),
+        columns=cols,
+        counts_1=mr_rf["counts"][cols].tolist(),
+        counts_2=mr_rf["counts"][cols].tolist(),
+        n_trees_1=len(full_names),
+        n_trees_2=len(full_names),
+        row_indices_1=[0, 1, 2],
+        row_indices_2=[0, 1, 2],
+    )
+    ondemand_cmp = compute_clade_frequencies_worker_entry(
+        snapshots_path=str(rf_snap_path),
+        columns=cols,
+        counts_1=None,
+        counts_2=None,
+        n_trees_1=0,
+        n_trees_2=0,
+        tree_names_1=full_names,
+        tree_names_2=full_names,
+        full_distmat_names=full_names,
+        row_indices_1=[0, 1, 2],
+        row_indices_2=[0, 1, 2],
+    )
+    for key in ("n_trees_1", "n_trees_2", "leaf_names", "has_instability", "rows", "tip_rows"):
+        assert ondemand_cmp[key] == cached_cmp[key]

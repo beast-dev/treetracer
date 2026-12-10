@@ -261,38 +261,43 @@ def _get_tanglegram_layout(uid1, uid2):
 # connectors come before the red tip/connector overlays so the selected tip
 # always draws cleanly on top). Skeleton indices (0, 1) are static branches only.
 #
-#   0: left branches          (static, dimmed)
-#   1: right branches         (static, dimmed)
-#   2: clade MRCA branches    (dynamic) — blue, clade mode only
-#   3: G1 sister branches     (dynamic) — purple, left (G1) tree only
-#   4: G2 sister branches     (dynamic) — green, right (G2) tree only
-#   5: purple G1 sister conns (dynamic) — thin low-alpha, Connect sisters ON
-#   6: green G2 sister conns  (dynamic) — thin low-alpha, Connect sisters ON
-#   7: purple G1 sister tips  (dynamic) — Connect sisters ON
-#   8: green G2 sister tips   (dynamic) — Connect sisters ON
-#   9: left red highlight     (dynamic) — Connect clade ON (or tip mode)
-#  10: right red highlight    (dynamic) — Connect clade ON (or tip mode)
-#  11: red connectors         (dynamic) — Connect clade ON (or tip mode)
-#  12: clade MRCA markers     (dynamic) — clade mode only
-#  13: G1 sister MRCA marker  (dynamic) — purple diamond, left (G1) tree only
-#  14: G2 sister MRCA marker  (dynamic) — green diamond, right (G2) tree only
-#  15: complement tips        (dynamic) — green, Clade complement ON
-#  16: complement connectors  (dynamic) — green, Clade complement ON
-_TANGLEGRAM_MRCA_SUBTREE          = 2
-_TANGLEGRAM_SISTER_BRANCH_LEFT    = 3
-_TANGLEGRAM_SISTER_BRANCH_RIGHT   = 4
-_TANGLEGRAM_TIP_SISTER_CONN_LEFT  = 5
-_TANGLEGRAM_TIP_SISTER_CONN_RIGHT = 6
-_TANGLEGRAM_TIP_SISTER_TIPS_LEFT  = 7
-_TANGLEGRAM_TIP_SISTER_TIPS_RIGHT = 8
-_TANGLEGRAM_HIGHLIGHT_LEFT        = 9
-_TANGLEGRAM_HIGHLIGHT_RIGHT       = 10
-_TANGLEGRAM_CONNECTORS            = 11
-_TANGLEGRAM_MRCA_MARKER           = 12
-_TANGLEGRAM_SISTER_MRCA_LEFT      = 13
-_TANGLEGRAM_SISTER_MRCA_RIGHT     = 14
-_TANGLEGRAM_COMPLEMENT_TIPS       = 15
-_TANGLEGRAM_COMPLEMENT_CONN       = 16
+#   0: left branches             (static, dimmed)
+#   1: right branches            (static, dimmed)
+#   2: clade MRCA branches       (dynamic) — blue, clade mode only
+#   3: G1 sister branches        (dynamic) — purple, left (G1) tree only
+#   4: G2 sister branches        (dynamic) — green, right (G2) tree only
+#   5: shared sister connectors  (dynamic) — amber low-alpha, Connect sisters ON
+#   6: G1-only sister connectors (dynamic) — purple, Connect sisters ON
+#   7: G2-only sister connectors (dynamic) — green, Connect sisters ON
+#   8: shared sister tips        (dynamic) — amber, Connect sisters ON
+#   9: G1-only sister tips       (dynamic) — purple, Connect sisters ON
+#  10: G2-only sister tips       (dynamic) — green, Connect sisters ON
+#  11: left red highlight        (dynamic) — Connect clade ON (or tip mode)
+#  12: right red highlight       (dynamic) — Connect clade ON (or tip mode)
+#  13: red connectors            (dynamic) — Connect clade ON (or tip mode)
+#  14: clade MRCA markers        (dynamic) — clade mode only
+#  15: G1 sister MRCA marker     (dynamic) — purple diamond, left (G1) tree only
+#  16: G2 sister MRCA marker     (dynamic) — green diamond, right (G2) tree only
+#  17: complement tips           (dynamic) — green, Clade complement ON
+#  18: complement connectors     (dynamic) — green, Clade complement ON
+_TANGLEGRAM_MRCA_SUBTREE            = 2
+_TANGLEGRAM_SISTER_BRANCH_LEFT      = 3
+_TANGLEGRAM_SISTER_BRANCH_RIGHT     = 4
+_TANGLEGRAM_TIP_SISTER_CONN_SHARED  = 5
+_TANGLEGRAM_TIP_SISTER_CONN_LEFT    = 6
+_TANGLEGRAM_TIP_SISTER_CONN_RIGHT   = 7
+_TANGLEGRAM_TIP_SISTER_TIPS_SHARED  = 8
+_TANGLEGRAM_TIP_SISTER_TIPS_LEFT    = 9
+_TANGLEGRAM_TIP_SISTER_TIPS_RIGHT   = 10
+_TANGLEGRAM_HIGHLIGHT_LEFT          = 11
+_TANGLEGRAM_HIGHLIGHT_RIGHT         = 12
+_TANGLEGRAM_CONNECTORS              = 13
+_TANGLEGRAM_MRCA_MARKER             = 14
+_TANGLEGRAM_SISTER_MRCA_LEFT        = 15
+_TANGLEGRAM_SISTER_MRCA_RIGHT       = 16
+_TANGLEGRAM_COMPLEMENT_TIPS         = 17
+_TANGLEGRAM_COMPLEMENT_CONN         = 18
+_TANGLEGRAM_N_TRACES                = 19
 _TANGLEGRAM_BRANCH_INDICES = frozenset((
     _TANGLEGRAM_MRCA_SUBTREE,
     _TANGLEGRAM_SISTER_BRANCH_LEFT,
@@ -301,8 +306,10 @@ _TANGLEGRAM_BRANCH_INDICES = frozenset((
 _TANGLEGRAM_SISTER_INDICES = (
     _TANGLEGRAM_SISTER_BRANCH_LEFT,
     _TANGLEGRAM_SISTER_BRANCH_RIGHT,
+    _TANGLEGRAM_TIP_SISTER_CONN_SHARED,
     _TANGLEGRAM_TIP_SISTER_CONN_LEFT,
     _TANGLEGRAM_TIP_SISTER_CONN_RIGHT,
+    _TANGLEGRAM_TIP_SISTER_TIPS_SHARED,
     _TANGLEGRAM_TIP_SISTER_TIPS_LEFT,
     _TANGLEGRAM_TIP_SISTER_TIPS_RIGHT,
     _TANGLEGRAM_SISTER_MRCA_LEFT,
@@ -319,16 +326,18 @@ _TANGLEGRAM_DYNAMIC_INDICES = (
     _TANGLEGRAM_COMPLEMENT_CONN,
 )
 
-# Colours for the MRCA and tip-sister emphasis overlays.
-_SKELETON_DIM            = "#c8c8c8"   # branches outside the highlighted subtree
-_MRCA_ACCENT             = "#1c7ed6"   # blue: selected clade MRCA subtree
-_TIP_SISTER_ACCENT_LEFT  = "#ae3ec9"   # purple (Mantine grape.7): G1 consensus sister
-_TIP_SISTER_ACCENT       = "#2f9e44"   # green (Mantine green.8): G2 consensus sister
-_TIP_SISTER_CONN_LEFT    = "rgba(174,62,201,0.35)"
-_TIP_SISTER_CONN_RIGHT   = "rgba(47,158,68,0.35)"
-_MRCA_MARKER             = "#1864ab"   # blue diamond marker
-_TIP_SISTER_MARKER_LEFT  = "#862e9c"   # purple diamond marker
-_TIP_SISTER_MARKER_RIGHT = "#2b8a3e"   # green diamond marker
+# Colours for the MRCA and tip-sister emphasis overlays (Mantine / Open Color).
+_SKELETON_DIM             = "#c8c8c8"   # branches outside the highlighted subtree
+_MRCA_ACCENT              = "#1c7ed6"   # blue (blue.7): selected clade MRCA subtree
+_TIP_SISTER_ACCENT_SHARED = "#f08c00"   # amber (yellow.8): taxa shared by both sisters
+_TIP_SISTER_ACCENT_LEFT   = "#ae3ec9"   # purple (grape.7): G1 consensus sister
+_TIP_SISTER_ACCENT        = "#2f9e44"   # green (green.8): G2 consensus sister
+_TIP_SISTER_CONN_SHARED   = "rgba(240,140,0,0.30)"
+_TIP_SISTER_CONN_LEFT     = "rgba(174,62,201,0.45)"
+_TIP_SISTER_CONN_RIGHT    = "rgba(47,158,68,0.45)"
+_MRCA_MARKER              = "#1864ab"   # blue diamond marker
+_TIP_SISTER_MARKER_LEFT   = "#862e9c"   # purple diamond marker
+_TIP_SISTER_MARKER_RIGHT  = "#2b8a3e"   # green diamond marker
 
 # Off-white backbone for dark mode: the light-grey ``_SKELETON_DIM``
 # recedes on a white canvas, but needs to be lighter to stay legible
@@ -479,50 +488,71 @@ def _sister_overlay_bundle(
     connect: bool,
     show_origin_when_disconnected: bool,
 ) -> dict[int, dict]:
-    """Build all 8 sister traces keyed by tanglegram trace index."""
+    """Build all 10 sister traces keyed by tanglegram trace index.
+
+    Branches and MRCA diamonds stay per-origin tree (G1 purple left, G2 green
+    right), while tip markers and cross-tree connectors partition taxa into
+    three disjoint sets — shared (amber), G1-only (purple), and G2-only
+    (green) — so overlapping sisters never stack alpha lines or paint one
+    side's markers over the other.
+    """
     tips1, tips2 = layout["tips1"], layout["tips2"]
     right_xoff = layout["right_start"] + 1.0
-    sides = (
-        (
-            s1, "G1 sister", _TIP_SISTER_ACCENT_LEFT, _TIP_SISTER_CONN_LEFT, _TIP_SISTER_MARKER_LEFT,
-            tips1, tips2,
-            (layout["yspan1"], 0.0, layout["scale1"], False),
-            _TANGLEGRAM_SISTER_BRANCH_LEFT, _TANGLEGRAM_TIP_SISTER_CONN_LEFT,
-            _TANGLEGRAM_TIP_SISTER_TIPS_LEFT, _TANGLEGRAM_SISTER_MRCA_LEFT,
-        ),
-        (
-            s2, "G2 sister", _TIP_SISTER_ACCENT, _TIP_SISTER_CONN_RIGHT, _TIP_SISTER_MARKER_RIGHT,
-            tips2, tips1,
-            (layout["yspan2"], right_xoff, layout["scale2"], True),
-            _TANGLEGRAM_SISTER_BRANCH_RIGHT, _TANGLEGRAM_TIP_SISTER_CONN_RIGHT,
-            _TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, _TANGLEGRAM_SISTER_MRCA_RIGHT,
-        ),
-    )
+    names1 = [n.name for sib in s1[1] for n in _collect_nodes(sib) if n.is_tip] if s1 else []
+    names2 = [n.name for sib in s2[1] for n in _collect_nodes(sib) if n.is_tip] if s2 else []
+
     out: dict[int, dict] = {}
     for (
-        sib_entry, label, accent, conn_color, marker_color,
-        o_tips, l_tips, origin_tree,
-        branch_idx, conn_idx, tips_idx, mrca_idx,
-    ) in sides:
-        names = [n.name for sib in sib_entry[1] for n in _collect_nodes(sib) if n.is_tip] if sib_entry else []
+        sib_entry, names, label, accent, marker_color, origin_tree, branch_idx, mrca_idx,
+    ) in (
+        (
+            s1, names1, "G1 sister", _TIP_SISTER_ACCENT_LEFT, _TIP_SISTER_MARKER_LEFT,
+            (layout["yspan1"], 0.0, layout["scale1"], False),
+            _TANGLEGRAM_SISTER_BRANCH_LEFT, _TANGLEGRAM_SISTER_MRCA_LEFT,
+        ),
+        (
+            s2, names2, "G2 sister", _TIP_SISTER_ACCENT, _TIP_SISTER_MARKER_RIGHT,
+            (layout["yspan2"], right_xoff, layout["scale2"], True),
+            _TANGLEGRAM_SISTER_BRANCH_RIGHT, _TANGLEGRAM_SISTER_MRCA_RIGHT,
+        ),
+    ):
         bx, by, mx, my, mtext = _sister_side_geometry(
             sib_entry, names, origin_tree=origin_tree,
             connect=connect, show_origin=show_origin_when_disconnected, label=label,
         )
         out[branch_idx] = _branch_overlay_trace(bx, by, accent)
+        out[mrca_idx] = _mrca_diamond_trace(mx, my, mtext, marker_color)
+
+    set1, set2 = set(names1), set(names2)
+    shared = [name for name in names1 if name in set2] if connect else []
+    only1 = [name for name in names1 if name not in set2] if connect else []
+    only2 = [name for name in names2 if name not in set1] if connect else []
+
+    for bucket, label, accent, conn_color, o_tips, l_tips, conn_idx, tips_idx in (
+        (
+            shared, "Shared sister", _TIP_SISTER_ACCENT_SHARED, _TIP_SISTER_CONN_SHARED,
+            tips1, tips2, _TANGLEGRAM_TIP_SISTER_CONN_SHARED, _TANGLEGRAM_TIP_SISTER_TIPS_SHARED,
+        ),
+        (
+            only1, "G1 sister", _TIP_SISTER_ACCENT_LEFT, _TIP_SISTER_CONN_LEFT,
+            tips1, tips2, _TANGLEGRAM_TIP_SISTER_CONN_LEFT, _TANGLEGRAM_TIP_SISTER_TIPS_LEFT,
+        ),
+        (
+            only2, "G2 sister", _TIP_SISTER_ACCENT, _TIP_SISTER_CONN_RIGHT,
+            tips2, tips1, _TANGLEGRAM_TIP_SISTER_CONN_RIGHT, _TANGLEGRAM_TIP_SISTER_TIPS_RIGHT,
+        ),
+    ):
         out[conn_idx] = _connector_overlay_trace(
-            tips1, tips2, names if connect else [], color=conn_color, width=1.0, extra=label,
+            tips1, tips2, bucket, color=conn_color, width=1.0, extra=label,
         )
         out[tips_idx] = _highlight_overlay_trace(
-            o_tips, names if connect else [],
-            color=accent, size=7, extra=label, also_tips=l_tips if connect else None,
+            o_tips, bucket, color=accent, size=7, extra=label, also_tips=l_tips,
         )
-        out[mrca_idx] = _mrca_diamond_trace(mx, my, mtext, marker_color)
     return out
 
 
 def _tip_sister_overlay_traces(taxon, layout, *, connect: bool) -> dict[int, dict]:
-    """Build all 8 sister overlay traces for a selected tip."""
+    """Build all 10 sister overlay traces for a selected tip."""
     return _sister_overlay_bundle(
         layout["sisters1"].get(taxon) if taxon else None,
         layout["sisters2"].get(taxon) if taxon else None,
@@ -531,7 +561,7 @@ def _tip_sister_overlay_traces(taxon, layout, *, connect: bool) -> dict[int, dic
 
 
 def _clade_sister_overlay_traces(highlight, layout, *, connect: bool) -> dict[int, dict]:
-    """Build all 8 sister overlay traces for a selected clade on monophyletic sides only."""
+    """Build all 10 sister overlay traces for a selected clade on monophyletic sides only."""
     if not connect:
         return _sister_overlay_bundle(
             None, None, layout, connect=False, show_origin_when_disconnected=False
@@ -2318,7 +2348,7 @@ def register_clade_explore_callbacks():
         all_traces = {0: skel[0], 1: skel[1], **dynamic}
         fig = go.Figure(data=[
             t if isinstance(t, (go.Scatter, go.Scattergl)) else go.Scattergl(**t)
-            for t in (all_traces[i] for i in range(17))
+            for t in (all_traces[i] for i in range(_TANGLEGRAM_N_TRACES))
         ])
         backbone = _backbone_color()
         fig.data[0].line.color = backbone

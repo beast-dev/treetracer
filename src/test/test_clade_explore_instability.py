@@ -750,7 +750,7 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         tip_click = {"kind": "tip", "taxon": "R", "result_key": "k-tang", "_t": 1}
         # Tip mode with Connect sisters OFF: origin sister branches/MRCA diamonds, no backbone or sister tip markers, clade-only toggles disabled.
         fig, pair, title, comp_disabled, clade_disabled = draw_cb(tip_click, uid1, uid2, 1, None, False, False, False)
-        assert pair == [uid1, uid2] and comp_disabled is True and clade_disabled is True and len(fig.data) == 17
+        assert pair == [uid1, uid2] and comp_disabled is True and clade_disabled is True and len(fig.data) == ce._TANGLEGRAM_N_TRACES == 19
         assert all(t.type == "scattergl" for t in fig.data)
         assert fig.data[0].mode == "lines" and fig.data[1].mode == "lines"
         rethemed = _registered_callback("retheme_clade_tanglegram")("plotly_dark", fig.to_dict())
@@ -758,10 +758,22 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert ce._tanglegram_height(1, 100_000) == ce._TANGLEGRAM_DEFAULT_MAX_HEIGHT
         assert ce._tanglegram_height(2, 100_000) == ce._TANGLEGRAM_WEBGL_MAX_HEIGHT
         assert ce._tanglegram_height(3, 200) == 660
-        assert ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT < ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT < ce._TANGLEGRAM_CONNECTORS
+        assert (
+            ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED
+            < ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT
+            < ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT
+            < ce._TANGLEGRAM_CONNECTORS
+        )
+        assert fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED].line.width == 1.0
         assert fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT].line.width == 1.0
         assert fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT].line.width == 1.0
-        assert len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT].x) == len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT].x) == 0
+        assert fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED].marker.color == ce._TIP_SISTER_ACCENT_SHARED
+        assert (
+            len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED].x)
+            == len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT].x)
+            == len(fig.data[ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT].x)
+            == 0
+        )
         assert list(fig.data[ce._TANGLEGRAM_HIGHLIGHT_LEFT].text) == list(fig.data[ce._TANGLEGRAM_HIGHLIGHT_RIGHT].text) == ["R"]
         assert len(fig.data[ce._TANGLEGRAM_CONNECTORS].x) == 3 and len(fig.data[ce._TANGLEGRAM_MRCA_SUBTREE].x) == 0
         assert len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].x) > 0 and len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].x) > 0
@@ -770,6 +782,7 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].line.color == ce._TIP_SISTER_ACCENT
         assert all(x <= 1.0 for x in fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].x if x is not None)
         assert all(x >= 1.6 for x in fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].x if x is not None)
+        assert len(fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED].x) == 0
         assert len(fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT].x) == 0
         assert len(fig.data[ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT].x) == 0
         assert list(fig.data[ce._TANGLEGRAM_SISTER_MRCA_LEFT].text) == ["G1 sister MRCA — 2 tips"]
@@ -782,8 +795,10 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert sister_cb(True, tip_click, uid1, uid2, None) is no_update
         assert sister_cb(True, tip_click, uid1, uid2, [uid1, "other-uid"]) is no_update
 
-        # Connect sisters ON in tip mode: connects G1 sister (A, B) & G2 sister (E) across trees; branches & MRCA stay on origin side only.
+        # Connect sisters ON in tip mode for R: disjoint G1 sister (A, B) & G2 sister (E) -> empty shared bucket; branches & MRCA stay on origin side only.
         on_ops = _patch_ops(sister_cb(True, tip_click, uid1, uid2, [uid1, uid2]))
+        assert on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")] == []
+        assert on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "x")] == []
         assert len(on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]) == 6
         assert len(on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")]) == 3
         assert len(on_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")]) == 4
@@ -795,9 +810,40 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert on_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "text")] == ["G1 sister MRCA — 2 tips"]
         assert on_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_RIGHT, "text")] == ["G2 sister MRCA — 1 tip"]
 
+        # Overlapping sisters partition into strictly disjoint shared (amber) / G1-only (purple) / G2-only (green) buckets:
+        # Tip C: G1 sister {A, B, R}, G2 sister {A, B} -> shared={A, B}, G1-only={R}, G2-only={}.
+        c_ops = _patch_ops(sister_cb(True, {"kind": "tip", "taxon": "C", "result_key": "k-tang", "_t": 10}, uid1, uid2, [uid1, uid2]))
+        assert set(c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "text")]) == {"A", "B"}
+        assert len(c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "x")]) == 4
+        assert len(c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")]) == 6
+        assert c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "text")] == ["R", "R"]
+        assert len(c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]) == 3
+        assert c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "x")] == []
+        assert c_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")] == []
+        # Tip D: G1 sister {E}, G2 sister {E, R} -> shared={E}, G1-only={}, G2-only={R}.
+        d_ops = _patch_ops(sister_cb(True, {"kind": "tip", "taxon": "D", "result_key": "k-tang", "_t": 11}, uid1, uid2, [uid1, uid2]))
+        assert d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "text")] == ["E", "E"]
+        assert len(d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")]) == 3
+        assert d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")] == []
+        assert d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")] == []
+        assert d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "text")] == ["R", "R"]
+        assert len(d_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")]) == 3
+        # Tip A: identical sister {B} in both trees -> drawn once in shared amber, empty G1/G2-only traces.
+        a_ops = _patch_ops(sister_cb(True, {"kind": "tip", "taxon": "A", "result_key": "k-tang", "_t": 12}, uid1, uid2, [uid1, uid2]))
+        assert a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "text")] == ["B", "B"]
+        assert len(a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")]) == 3
+        assert a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")] == a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "x")] == []
+        assert a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")] == a_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")] == []
+
         # Connect sisters OFF in tip mode hides connectors and sister tip markers while keeping origin branches/MRCA.
         off_ops = _patch_ops(sister_cb(False, tip_click, uid1, uid2, [uid1, uid2]))
-        assert off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")] == off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")] == []
+        assert (
+            off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED, "x")]
+            == off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]
+            == off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT, "x")]
+            == []
+        )
+        assert off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED, "x")] == []
         assert off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_LEFT, "x")] == []
         assert off_ops[("data", ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, "x")] == []
         assert off_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "text")] == ["G1 sister MRCA — 2 tips"]
@@ -850,7 +896,14 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert len(g1_ops[("data", ce._TANGLEGRAM_SISTER_BRANCH_LEFT, "x")]) > 0
         assert len(g1_ops[("data", ce._TANGLEGRAM_SISTER_MRCA_LEFT, "x")]) == 1
         assert len(g1_ops[("data", ce._TANGLEGRAM_TIP_SISTER_CONN_LEFT, "x")]) == 3
-        for idx in (ce._TANGLEGRAM_SISTER_BRANCH_RIGHT, ce._TANGLEGRAM_SISTER_MRCA_RIGHT, ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT, ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT):
+        for idx in (
+            ce._TANGLEGRAM_SISTER_BRANCH_RIGHT,
+            ce._TANGLEGRAM_SISTER_MRCA_RIGHT,
+            ce._TANGLEGRAM_TIP_SISTER_TIPS_SHARED,
+            ce._TANGLEGRAM_TIP_SISTER_CONN_SHARED,
+            ce._TANGLEGRAM_TIP_SISTER_TIPS_RIGHT,
+            ce._TANGLEGRAM_TIP_SISTER_CONN_RIGHT,
+        ):
             assert g1_ops[("data", idx, "x")] == []
 
         # Complement toggle ON/OFF on broken clade {A, B, R} uses complement-only helper cleanly.

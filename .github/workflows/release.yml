@@ -75,7 +75,12 @@ jobs:
             - name: Briefcase config sanity
               run: uv run --no-sync python tools/check_briefcase_sync.py
 
+            - name: Export locked constraints from uv.lock
+              run: uv export --frozen --no-dev --no-hashes --no-emit-project -o "${{ runner.temp }}/constraints.txt"
+
             - name: Briefcase create
+              env:
+                  PIP_CONSTRAINT: ${{ runner.temp }}/constraints.txt
               run: uv run --no-sync briefcase create ${{ matrix.target }} ${{ matrix.format }} --no-input
 
             # Windows-only: inject a desktop-shortcut Component into the

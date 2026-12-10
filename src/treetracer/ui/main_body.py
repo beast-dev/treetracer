@@ -37,7 +37,7 @@ def _add_about_modal():
                 [
                     dmc.Stack(
                         [
-                            dmc.Title("TreeTracer v0.97", order=3),
+                            dmc.Title("TreeTracer v0.99", order=3),
                             dmc.Text(
                                 _rapidtrees_version_text(),
                                 id="about-rapidtrees-version",

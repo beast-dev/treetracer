@@ -514,6 +514,7 @@ def build_tree_traces(
     highlight:   set[str] | None = None,
     label_side:  str  = "right",   # "right" | "left"
     show_labels: bool = True,
+    show_tips:   bool = True,
 ) -> list[dict]:
     """Build Plotly trace dicts for a rectangular tree layout.
 
@@ -525,13 +526,13 @@ def build_tree_traces(
         highlight:  Set of tip names to colour red.  Others are grey.
         label_side: Which side to draw tip labels.
         show_labels: Whether to draw tip name annotations.
+        show_tips:  Whether to emit tip marker traces (False = branches only).
 
     Returns:
         List of Plotly trace dicts (go.Scattergl-compatible).
     """
     highlight = highlight or set()
     nodes     = _collect_nodes(root)
-    tips      = [n for n in nodes if n.is_tip]
 
     def tx(x: float) -> float:
         scaled = x * x_scale
@@ -561,7 +562,11 @@ def build_tree_traces(
         showlegend=False,
     )]
 
+    if not show_tips:
+        return traces
+
     # ── Tip markers ─────────────────────────────────────────────────────────
+    tips = [n for n in nodes if n.is_tip]
     tip_x_hi, tip_y_hi, tip_names_hi = [], [], []
     tip_x_lo, tip_y_lo, tip_names_lo = [], [], []
 

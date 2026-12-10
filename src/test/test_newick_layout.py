@@ -291,3 +291,5 @@ End;
     traces = build_tree_traces(root, highlight=set())
     red = [t for t in traces if t.get("marker", {}).get("color") == "#e63946"]
     assert red == [], "skeleton should have no red highlight trace"
+    branch_only = build_tree_traces(root, highlight=set(), show_tips=False)
+    assert len(branch_only) == 1 and branch_only[0]["mode"] == "lines"

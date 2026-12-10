@@ -231,8 +231,13 @@ def _add_clade_freq_panel():
                 dmc.Group(
                     [
                         _toolbar_switch(
-                            "tanglegram-sister-toggle", "Connect sisters", "blue",
-                            "Connect G1 (blue) and G2 (green) immediate sister clades across both trees (monophyletic sides only)",
+                            "tanglegram-clade-toggle", "Connect clade", "red",
+                            "Highlight and connect tips of the selected clade across both trees",
+                        ),
+                        dmc.Divider(orientation="vertical", h=16),
+                        _toolbar_switch(
+                            "tanglegram-sister-toggle", "Connect sisters", "grape",
+                            "Connect G1 (purple) and G2 (green) immediate sister clades across both trees (monophyletic sides only)",
                         ),
                         dmc.Divider(orientation="vertical", h=16),
                         _toolbar_switch(

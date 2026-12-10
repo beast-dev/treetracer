@@ -548,6 +548,8 @@ def derive_rooted_facts(
     lengths: np.ndarray,
     n_clades: int,
     build_catalog: Callable[[ThreadPoolExecutor | None, int], CladeCatalog],
+    *,
+    progress: Callable[[float, str], None] | None = None,
 ) -> DerivedRootedFacts:
     """Derive heights and deduplicated binary splits using a shared worker pool.
 
@@ -558,6 +560,7 @@ def derive_rooted_facts(
         build_catalog: Callable ``(executor, n_workers) -> CladeCatalog``
             supplied by the clade-representation adapter (packed bitsets or
             ``CladeRefTable``).
+        progress: Optional ``(fraction, label)`` callback in ``[0.0, 1.0]``.
     """
     n_trees, width = columns.shape
     n_taxa = width // 2 + 1
@@ -579,11 +582,17 @@ def derive_rooted_facts(
     expected_splits = min(n_trees * n_splits, max(n_splits, int(n_clades * 1.25)))
     split_ht = _SplitHashTable(expected_splits)
     tls = threading.local()
+    n_blocks = len(blocks)
 
     def _run_pipeline(
         executor: ThreadPoolExecutor | None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        if progress is not None:
+            progress(0.0, "Building clade catalog…")
         catalog = build_catalog(executor, n_workers)
+
+        if progress is not None:
+            progress(0.35, "Deriving tree heights & splits…")
 
         # Verify columns 0..n_taxa-1 really are the singleton tips 0..n_taxa-1
         # in taxon order before taking the prefix fast path (holds for v4
@@ -611,14 +620,21 @@ def derive_rooted_facts(
             )
             return rows, pk, hi
 
-        if executor is None or len(blocks) <= 1:
+        done_blocks = 0
+        if executor is None or n_blocks <= 1:
             for rows in blocks:
                 _, pk, hi = _work(rows)
                 split_ht.insert_block(pk, hi, out=split_ids[rows].ravel())
                 split_ids[rows].sort(axis=1)
+                done_blocks += 1
+                if progress is not None:
+                    progress(
+                        0.35 + 0.55 * (done_blocks / n_blocks),
+                        "Deriving tree heights & splits…",
+                    )
         else:
             # Bounded submission window caps peak intermediate memory.
-            window = min(len(blocks), 2 * n_workers)
+            window = min(n_blocks, 2 * n_workers)
             it_blocks = iter(blocks)
             pending = [executor.submit(_work, next(it_blocks)) for _ in range(window)]
             sort_futs = []
@@ -632,6 +648,12 @@ def derive_rooted_facts(
                 split_ht.insert_block(pk, hi, out=split_ids[rows].ravel())
                 del pk, hi
                 sort_futs.append(executor.submit(split_ids[rows].sort, axis=1))
+                done_blocks += 1
+                if progress is not None:
+                    progress(
+                        0.35 + 0.55 * (done_blocks / n_blocks),
+                        "Deriving tree heights & splits…",
+                    )
             for sf in sort_futs:
                 sf.result()
 
@@ -640,10 +662,14 @@ def derive_rooted_facts(
         ):
             raise ValueError("rooted facts need finite float32 heights")
 
+        if progress is not None:
+            progress(0.92, "Verifying binary splits…")
         parents, lo_arr, hi_arr = split_ht.to_split_arrays()
         _check_split_arrays_invariants(
             catalog, parents, lo_arr, hi_arr, executor=executor, n_workers=n_workers
         )
+        if progress is not None:
+            progress(1.0, "Verifying binary splits…")
         return parents, lo_arr, hi_arr
 
     if n_workers > 1:

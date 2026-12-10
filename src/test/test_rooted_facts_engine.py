@@ -240,3 +240,26 @@ def test_multithreaded_rooted_facts_matches_single_threaded_bit_for_bit(binary_s
     np.testing.assert_array_equal(par.root_heights, seq.root_heights)
     np.testing.assert_array_equal(par.split_ids, seq.split_ids)
     np.testing.assert_array_equal(par.split_table, seq.split_table)
+
+
+def test_rooted_facts_from_sparse_emits_monotonic_progress():
+    """rooted_facts_from_sparse emits monotonic progress across catalog, derivation, and verification."""
+    from treetracer.rf.rf import rf_distance_with_sparse_snapshots_from_newick_iter
+
+    trees = [
+        "(((A:1,B:1):1,C:2):1,(D:1,E:1):2);",
+        "(((A:1,C:1):1,B:2):1,(D:1,E:1):2);",
+        "((A:1,B:1):2,(C:1,(D:1,E:1):1):1);",
+    ]
+    names = ["t0", "t1", "t2"]
+    _, _, sp = rf_distance_with_sparse_snapshots_from_newick_iter(
+        names, iter(trees), [{}], [0, 0, 0], rooted=True, lengths=True
+    )
+    events: list[tuple[float, str]] = []
+    rooted_facts_from_sparse(sp, progress=lambda f, lbl: events.append((f, lbl)))
+    fracs = [f for f, _ in events]
+    labels = [lbl for _, lbl in events]
+    assert fracs == sorted(fracs) and fracs[0] == 0.0 and fracs[-1] == 1.0
+    assert "Building clade catalog…" in labels
+    assert "Deriving tree heights & splits…" in labels
+    assert "Verifying binary splits…" in labels

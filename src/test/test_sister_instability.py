@@ -560,12 +560,18 @@ def test_format_top_sisters_tie_break_parity():
         np.array([0.25, 0.25, 0.25, 0.25, 0.0, 0.0, 0.0, 0.0]),
         # Single >= 0.05 among many tiny probs.
         np.array([0.01, 0.02, 0.05, 0.01, 0.01, 0.01, 0.01, 0.01]),
+        # Exactly two >= 0.05 with exact probability tie broken by size then column ID.
+        np.array([0.40, 0.40, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01]),
+        # Three >= 0.05 where 3rd beats 1st (exercises linear top-2 scan).
+        np.array([0.10, 0.20, 0.30, 0.01, 0.01, 0.01, 0.01, 0.01]),
         # Empty arrays.
         np.empty(0, dtype=np.float64),
     ]
     for probs in cases:
         s = sisters[: len(probs)] if probs is not None else sisters
-        assert _format_top_sisters(s, probs, sizes=sizes) == _ref_format(s, probs, sizes)
+        expected = _ref_format(s, probs, sizes)
+        assert _format_top_sisters(s, probs, sizes=sizes) == expected
+        assert _format_top_sisters(s, probs, sizes=sizes, sister_sizes=sizes[s]) == expected
 
 
 def test_real_trees_end_to_end_uncompressed_parity(parsed_full):

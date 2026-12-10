@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from scipy.sparse import coo_matrix
 
 from ..rf.rooted_facts import (
     ROOTED_FACTS_FORMAT_VERSION,
@@ -54,6 +55,11 @@ class CladeInstabilityMetrics:
     n_eff_1: float | None = None
     n_eff_2: float | None = None
     r2_sis: float | None = None
+
+
+_STABLE_BOTH = CladeInstabilityMetrics(0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0)
+_STABLE_G1_ONLY = CladeInstabilityMetrics(0.0, 0.0, None, None, 1.0, 1.0, None, None)
+_STABLE_G2_ONLY = CladeInstabilityMetrics(0.0, None, 0.0, None, 1.0, None, 1.0, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +115,10 @@ def _effective_sisters(similarity: float) -> float:
     return float(max(1.0, 1.0 / max(float(similarity), 1e-12)))
 
 
+def _clamp01(value: float) -> float:
+    return 0.0 if value < 0.0 else (1.0 if value > 1.0 else value)
+
+
 def _between_r2(
     d_sis: float | None,
     i1: float | None,
@@ -125,7 +135,7 @@ def _between_r2(
     denom = w1 * float(i1) + w2 * float(i2) + between
     if denom <= 1e-12:
         return 0.0
-    return float(np.clip(between / denom, 0.0, 1.0))
+    return _clamp01(between / denom)
 
 
 def _normalise_leaf_names(raw: Sequence[object]) -> tuple[str, ...]:
@@ -460,41 +470,66 @@ def _format_pct(prob: float) -> str:
     return f"{pct}%"
 
 
+def _fmt_sister(m: int, p: float) -> str:
+    return f"{m}-tip {'cherry' if m == 1 else 'sister'} ({_format_pct(p)})"
+
+
 def _format_top_sisters(
     sisters: np.ndarray,
     probs: np.ndarray | None,
     *,
     sizes: np.ndarray,
+    sister_sizes: np.ndarray | None = None,
 ) -> str:
-    if probs is None:
+    if probs is None or len(probs) == 0:
         return "—"
-    big = np.flatnonzero(probs >= 0.05)
-    if len(big):
-        cand = big.tolist()
-        if len(cand) > 1:
-            cand.sort(
-                key=lambda i: (-float(probs[i]), int(sizes[sisters[i]]), int(sisters[i]))
-            )
-        kept = cand[:2]
-    else:
-        max_p = float(probs.max()) if len(probs) else 0.0
-        if max_p <= 0.0:
+    if len(probs) == 1:
+        p0 = float(probs[0])
+        if p0 <= 0.0:
             return "—"
-        tied = np.flatnonzero(probs == max_p).tolist()
-        if len(tied) > 1:
-            tied.sort(key=lambda i: (int(sizes[sisters[i]]), int(sisters[i])))
-        kept = tied[:1]
-    return ", ".join(
-        f"{m}-tip {'cherry' if m == 1 else 'sister'} ({_format_pct(float(probs[i]))})"
-        for i in kept
-        for m in (int(sizes[int(sisters[i])]),)
-    )
+        m = int(sister_sizes[0]) if sister_sizes is not None else int(sizes[int(sisters[0])])
+        return _fmt_sister(m, p0)
+    big = (probs >= 0.05).nonzero()[0]
+    n_big = len(big)
+    if n_big:
+        if n_big == 1:
+            i = int(big[0])
+            m = int(sister_sizes[i]) if sister_sizes is not None else int(sizes[int(sisters[i])])
+            return _fmt_sister(m, float(probs[i]))
+        s_src = sister_sizes if sister_sizes is not None else sizes[sisters]
+        ps = probs[big].tolist()
+        ms = s_src[big].tolist()
+        cs = sisters[big].tolist()
+        if n_big == 2:
+            p0, p1 = ps[0], ps[1]
+            m0, m1 = ms[0], ms[1]
+            if (-p0, m0, cs[0]) > (-p1, m1, cs[1]):
+                p0, p1, m0, m1 = p1, p0, m1, m0
+            return f"{_fmt_sister(m0, p0)}, {_fmt_sister(m1, p1)}"
+        # Single linear scan for top 2 (avoids sort + lambda on small candidate sets).
+        k0 = (-ps[0], ms[0], cs[0])
+        k1 = (-ps[1], ms[1], cs[1])
+        best0, best1 = ((k0, ps[0], ms[0]), (k1, ps[1], ms[1])) if k0 <= k1 else ((k1, ps[1], ms[1]), (k0, ps[0], ms[0]))
+        for p, m, c in zip(ps[2:], ms[2:], cs[2:]):
+            key = (-p, m, c)
+            if key < best0[0]:
+                best1, best0 = best0, (key, p, m)
+            elif key < best1[0]:
+                best1 = (key, p, m)
+        return f"{_fmt_sister(best0[2], best0[1])}, {_fmt_sister(best1[2], best1[1])}"
+    max_p = float(probs.max())
+    if max_p <= 0.0:
+        return "—"
+    tied = (probs == max_p).nonzero()[0]
+    s_src = sister_sizes if sister_sizes is not None else sizes[sisters]
+    m0 = int(s_src[int(tied[0])]) if len(tied) == 1 else min(zip(s_src[tied].tolist(), sisters[tied].tolist()))[0]
+    return _fmt_sister(m0, max_p)
 
 
 def _score_sim(sim: float | None) -> tuple[float | None, float | None]:
     if sim is None:
         return None, None
-    return float(np.clip(1.0 - sim, 0.0, 1.0)), _effective_sisters(sim)
+    return _clamp01(1.0 - sim), _effective_sisters(sim)
 
 
 def compute_sister_instability(
@@ -552,98 +587,198 @@ def compute_sister_instability(
     sister_cols = np.concatenate([right[left_hits], left[right_hits]])
     hit_splits = np.concatenate([active[left_hits], active[right_hits]])
 
-    order = np.argsort(target_cols, kind="stable")
-    target_cols = target_cols[order]
-    sister_cols = sister_cols[order]
-    hit_splits = hit_splits[order]
+    n_hits = len(target_cols)
+    if n_hits < (1 << 31) and n_clades < (1 << 31):
+        csr = coo_matrix(
+            (
+                np.zeros(n_hits, dtype=np.uint8),
+                (
+                    target_cols.astype(np.int32, copy=False),
+                    np.arange(n_hits, dtype=np.int32),
+                ),
+            ),
+            shape=(n_clades, n_hits),
+        ).tocsr()
+        indptr = csr.indptr
+        order = csr.indices
+        sister_cols = sister_cols[order]
+        hit_splits = hit_splits[order]
+        uniq_targets = np.flatnonzero(np.diff(indptr))
+        starts = indptr[uniq_targets]
+        ends = indptr[uniq_targets + 1]
+    else:
+        order = np.argsort(target_cols, kind="stable")
+        target_cols = target_cols[order]
+        sister_cols = sister_cols[order]
+        hit_splits = hit_splits[order]
+        boundaries = np.concatenate(
+            [[0], np.flatnonzero(target_cols[1:] != target_cols[:-1]) + 1, [n_hits]]
+        )
+        starts = boundaries[:-1]
+        ends = boundaries[1:]
+        uniq_targets = target_cols[starts]
+
     n1_stream = c1[hit_splits]
     n2_stream = c2[hit_splits]
     nc_stream = c_comb[hit_splits]
-    boundaries = np.concatenate(
-        [[0], np.flatnonzero(target_cols[1:] != target_cols[:-1]) + 1, [len(target_cols)]]
-    )
 
     sizes = np.zeros(n_clades, dtype=np.int32)
     sizes[tip_cols] = 1
-    uniq_sis = np.unique(sister_cols)
-    need_sis = uniq_sis[sizes[uniq_sis] == 0]
+    seen_sis = np.zeros(n_clades, dtype=np.bool_)
+    seen_sis[sister_cols] = True
+    seen_sis[tip_cols] = False
+    need_sis = seen_sis.nonzero()[0]
     if len(need_sis):
         sizes[need_sis] = backend.clade_sizes(need_sis)
+
+    sis_sizes_all = sizes[sister_cols]
+    is_cherry_all = sis_sizes_all == 1
+    k_all = ends - starts
+    m1_all = np.add.reduceat(n1_stream, starts)
+    m2_all = np.add.reduceat(n2_stream, starts)
+    mc_all = np.add.reduceat(nc_stream, starts)
+    n_ch_all = np.add.reduceat(is_cherry_all, starts, dtype=np.int32)
+
+    # Precompute all query vectors [p_comb, p1, p2, p1 - p2] in one vectorized pass
+    # so the k>=2 loop slices zero-copy views instead of allocating per target.
+    q_all = np.empty((n_hits, 4), dtype=np.float64)
+    q_all[:, 0] = nc_stream / np.repeat(mc_all.astype(np.float64), k_all)
+    q_all[:, 1] = n1_stream / np.repeat(np.maximum(m1_all, 1).astype(np.float64), k_all)
+    q_all[:, 2] = n2_stream / np.repeat(np.maximum(m2_all, 1).astype(np.float64), k_all)
+    q_all[:, 3] = q_all[:, 1] - q_all[:, 2]
+
+    n_sis1_all = np.add.reduceat(n1_stream > 0, starts, dtype=np.int32)
+    n_sis2_all = np.add.reduceat(n2_stream > 0, starts, dtype=np.int32)
+    pch1_all = np.add.reduceat(np.where(is_cherry_all, q_all[:, 1], 0.0), starts)
+    pch2_all = np.add.reduceat(np.where(is_cherry_all, q_all[:, 2], 0.0), starts)
 
     eval_quads = backend.jaccard_quadratic_forms
     clade_metrics: dict[int, CladeInstabilityMetrics] = {}
     tip_rows: list[dict[str, Any]] = []
 
-    for lo, hi in zip(boundaries[:-1], boundaries[1:]):
-        target_col = int(target_cols[lo])
-        sisters = sister_cols[lo:hi]
-        n1, n2, nc = n1_stream[lo:hi], n2_stream[lo:hi], nc_stream[lo:hi]
-        k = len(sisters)
+    # Fast-path k == 1 (fixed single sister): share frozen metric singletons, zero NumPy calls.
+    k1_idx = np.flatnonzero(k_all == 1)
+    if len(k1_idx):
+        k1_targets = uniq_targets[k1_idx]
+        k1_starts = starts[k1_idx]
+        for t_col, m1, m2, taxon_index, sz in zip(
+            k1_targets.tolist(),
+            m1_all[k1_idx].tolist(),
+            m2_all[k1_idx].tolist(),
+            col_to_taxon[k1_targets].tolist(),
+            sis_sizes_all[k1_starts].tolist(),
+        ):
+            if t_col in cons_cols:
+                clade_metrics[t_col] = (
+                    _STABLE_BOTH
+                    if (m1 > 0 and m2 > 0)
+                    else (_STABLE_G1_ONLY if m1 > 0 else _STABLE_G2_ONLY)
+                )
+            if taxon_index >= 0:
+                p_ch = 1.0 if sz == 1 else 0.0
+                top_lbl = f"{sz}-tip {'cherry' if sz == 1 else 'sister'} (100%)"
+                tip_rows.append(
+                    {
+                        "taxon_index": taxon_index,
+                        "taxon": leaves[taxon_index],
+                        "column_j": t_col,
+                        "d_sis": 0.0,
+                        "r2_sis": 0.0,
+                        "n_eff_1": 1.0,
+                        "n_eff_2": 1.0,
+                        "n_eff_comb": 1.0,
+                        "instab_1": 0.0,
+                        "instab_2": 0.0,
+                        "combined_instability": 0.0,
+                        "n_sisters_1": 1 if m1 > 0 else 0,
+                        "n_sisters_2": 1 if m2 > 0 else 0,
+                        "n_sisters_comb": 1,
+                        "p_cherry_1": p_ch if m1 > 0 else 0.0,
+                        "p_cherry_2": p_ch if m2 > 0 else 0.0,
+                        "top_sister_1": top_lbl if m1 > 0 else "—",
+                        "top_sister_2": top_lbl if m2 > 0 else "—",
+                    }
+                )
 
-        m1, m2 = int(n1.sum()), int(n2.sum())
-        p_comb = nc.astype(np.float64) / float(nc.sum())
-        p1 = (n1.astype(np.float64) / float(m1)) if m1 > 0 else None
-        p2 = (n2.astype(np.float64) / float(m2)) if m2 > 0 else None
-        diff = (p1 - p2) if (p1 is not None and p2 is not None) else None
-        s_arr = sizes[sisters]
-        is_cherry = s_arr == 1
+    kge2_idx = np.flatnonzero(k_all >= 2)
+    if len(kge2_idx):
+        k2_targets = uniq_targets[kge2_idx]
+        for (
+            target_col, lo, hi, m1, m2, n_ch, n_s1, n_s2, pch1, pch2, taxon_index
+        ) in zip(
+            k2_targets.tolist(),
+            starts[kge2_idx].tolist(),
+            ends[kge2_idx].tolist(),
+            m1_all[kge2_idx].tolist(),
+            m2_all[kge2_idx].tolist(),
+            n_ch_all[kge2_idx].tolist(),
+            n_sis1_all[kge2_idx].tolist(),
+            n_sis2_all[kge2_idx].tolist(),
+            pch1_all[kge2_idx].tolist(),
+            pch2_all[kge2_idx].tolist(),
+            col_to_taxon[k2_targets].tolist(),
+        ):
+            k = hi - lo
+            sisters = sister_cols[lo:hi]
+            s_arr = sis_sizes_all[lo:hi]
+            both_groups = m1 > 0 and m2 > 0
+            query_cols = q_all[lo:hi] if both_groups else q_all[lo:hi, :1]
 
-        if k <= 1:
-            sim_c = 1.0
-            sim_1 = 1.0 if p1 is not None else None
-            sim_2 = 1.0 if p2 is not None else None
-            d_sis = 0.0 if diff is not None else None
-        else:
-            vecs = [v for v in (p_comb, p1, p2, diff) if v is not None]
-            query_cols = np.column_stack(vecs)
             # All-cherry sisters are pairwise disjoint (J = I) for every representation.
             quads = (
-                np.einsum("ij,ij->j", query_cols, query_cols)
-                if bool(np.all(is_cherry))
+                (query_cols * query_cols).sum(axis=0)
+                if n_ch == k
                 else eval_quads(sisters, s_arr, col_to_taxon, query_cols)
             )
-            q_iter = iter(quads.tolist())
-            sim_c = next(q_iter)
-            sim_1 = next(q_iter) if p1 is not None else None
-            sim_2 = next(q_iter) if p2 is not None else None
-            d_sis = float(np.clip(0.5 * next(q_iter), 0.0, 1.0)) if diff is not None else None
+            if both_groups:
+                sim_c, sim_1, sim_2, q_diff = quads.tolist()
+                d_sis: float | None = _clamp01(0.5 * q_diff)
+            else:
+                sim_c = float(quads[0])
+                sim_1 = sim_c if m1 > 0 else None
+                sim_2 = sim_c if m2 > 0 else None
+                d_sis = None
 
-        i_comb_opt, n_eff_comb_opt = _score_sim(sim_c)
-        i_comb, n_eff_comb = float(i_comb_opt), float(n_eff_comb_opt)
-        i1, n_eff_1 = _score_sim(sim_1)
-        i2, n_eff_2 = _score_sim(sim_2)
+            i_comb = _clamp01(1.0 - sim_c)
+            n_eff_comb = _effective_sisters(sim_c)
+            i1, n_eff_1 = _score_sim(sim_1)
+            i2, n_eff_2 = _score_sim(sim_2)
+            r2_sis = _between_r2(d_sis, i1, i2, m1, m2)
 
-        r2_sis = _between_r2(d_sis, i1, i2, m1, m2)
+            if target_col in cons_cols:
+                clade_metrics[target_col] = CladeInstabilityMetrics(
+                    i_comb, i1, i2, d_sis, n_eff_comb, n_eff_1, n_eff_2, r2_sis
+                )
 
-        if target_col in cons_cols:
-            clade_metrics[target_col] = CladeInstabilityMetrics(
-                i_comb, i1, i2, d_sis, n_eff_comb, n_eff_1, n_eff_2, r2_sis
-            )
-
-        taxon_index = int(col_to_taxon[target_col])
-        if taxon_index >= 0:
-            tip_rows.append(
-                {
-                    "taxon_index": taxon_index,
-                    "taxon": leaves[taxon_index],
-                    "column_j": target_col,
-                    "d_sis": float(d_sis or 0.0),
-                    "r2_sis": float(r2_sis or 0.0),
-                    "n_eff_1": float(n_eff_1 if n_eff_1 is not None else 1.0),
-                    "n_eff_2": float(n_eff_2 if n_eff_2 is not None else 1.0),
-                    "n_eff_comb": n_eff_comb,
-                    "instab_1": float(i1 or 0.0),
-                    "instab_2": float(i2 or 0.0),
-                    "combined_instability": i_comb,
-                    "n_sisters_1": int(np.count_nonzero(n1 > 0)),
-                    "n_sisters_2": int(np.count_nonzero(n2 > 0)),
-                    "n_sisters_comb": k,
-                    "p_cherry_1": float(np.clip(p1[is_cherry].sum(), 0.0, 1.0)) if p1 is not None else 0.0,
-                    "p_cherry_2": float(np.clip(p2[is_cherry].sum(), 0.0, 1.0)) if p2 is not None else 0.0,
-                    "top_sister_1": _format_top_sisters(sisters, p1, sizes=sizes),
-                    "top_sister_2": _format_top_sisters(sisters, p2, sizes=sizes),
-                }
-            )
+            if taxon_index >= 0:
+                p1_vec = q_all[lo:hi, 1] if m1 > 0 else None
+                p2_vec = q_all[lo:hi, 2] if m2 > 0 else None
+                tip_rows.append(
+                    {
+                        "taxon_index": taxon_index,
+                        "taxon": leaves[taxon_index],
+                        "column_j": target_col,
+                        "d_sis": float(d_sis or 0.0),
+                        "r2_sis": float(r2_sis or 0.0),
+                        "n_eff_1": float(n_eff_1 if n_eff_1 is not None else 1.0),
+                        "n_eff_2": float(n_eff_2 if n_eff_2 is not None else 1.0),
+                        "n_eff_comb": n_eff_comb,
+                        "instab_1": float(i1 or 0.0),
+                        "instab_2": float(i2 or 0.0),
+                        "combined_instability": i_comb,
+                        "n_sisters_1": n_s1,
+                        "n_sisters_2": n_s2,
+                        "n_sisters_comb": k,
+                        "p_cherry_1": _clamp01(pch1) if m1 > 0 else 0.0,
+                        "p_cherry_2": _clamp01(pch2) if m2 > 0 else 0.0,
+                        "top_sister_1": _format_top_sisters(
+                            sisters, p1_vec, sizes=sizes, sister_sizes=s_arr
+                        ),
+                        "top_sister_2": _format_top_sisters(
+                            sisters, p2_vec, sizes=sizes, sister_sizes=s_arr
+                        ),
+                    }
+                )
 
     tip_rows.sort(
         key=lambda row: (-row["d_sis"], -row["combined_instability"], row["taxon"])
@@ -720,7 +855,7 @@ def resolve_r2_sis(row: dict[str, Any]) -> float | None:
         return None
     direct = row.get("r2_sis")
     if direct is not None:
-        return float(np.clip(float(direct), 0.0, 1.0))
+        return _clamp01(float(direct))
     return _between_r2(d, i1, i2, 1, 1)
 
 

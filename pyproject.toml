@@ -10,15 +10,15 @@ license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
-    "dash>=4.1.0",
-    "dash-mantine-components",
-    "pandas",
+    "dash>=4.1.0,<5",
+    "dash-mantine-components>=2.0,<3",
+    "pandas>=2.0,<3",
     "rapidtrees>=0.13.0",
-    "plotly",
-    "psutil>=7.0.0",
-    "numpy",
-    "scipy",
-    "pywebview>=6.1",
+    "plotly>=6.0,<7",
+    "psutil>=7.0.0,<8",
+    "numpy>=2.0,<3",
+    "scipy>=1.14,<2",
+    "pywebview>=6.1,<7",
 ]
 
 [project.scripts]
@@ -98,15 +98,15 @@ test_sources = ["src/test"]
 # The sync check tolerates this single extra path entry; see tools/check_briefcase_sync.py.
 requires = [
     "packaging/wheels/proxy_tools-0.1.0-py3-none-any.whl",
-    "dash>=4.1.0",
-    "dash-mantine-components",
-    "pandas",
+    "dash>=4.1.0,<5",
+    "dash-mantine-components>=2.0,<3",
+    "pandas>=2.0,<3",
     "rapidtrees>=0.13.0",
-    "plotly",
-    "psutil>=7.0.0",
-    "numpy",
-    "scipy",
-    "pywebview>=6.1",
+    "plotly>=6.0,<7",
+    "psutil>=7.0.0,<8",
+    "numpy>=2.0,<3",
+    "scipy>=1.14,<2",
+    "pywebview>=6.1,<7",
 ]
 
 # pywebview's environment markers do pull these in via pip on macOS,

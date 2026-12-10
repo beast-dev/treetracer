@@ -541,6 +541,7 @@ def compute_sister_instability(
     row_indices_1: Sequence[int],
     row_indices_2: Sequence[int],
     clade_columns: Sequence[int] = (),
+    progress: Callable[[float], None] | None = None,
 ) -> tuple[dict[int, CladeInstabilityMetrics], list[dict[str, Any]]]:
     """Compute unified clade- and tip-level instability via ``backend``."""
     leaves = _normalise_leaf_names(leaf_names)
@@ -657,17 +658,23 @@ def compute_sister_instability(
     tip_rows: list[dict[str, Any]] = []
 
     # Fast-path k == 1 (fixed single sister): share frozen metric singletons, zero NumPy calls.
+    n_targets = len(uniq_targets)
     k1_idx = np.flatnonzero(k_all == 1)
-    if len(k1_idx):
+    n_k1 = len(k1_idx)
+    if n_k1:
         k1_targets = uniq_targets[k1_idx]
         k1_starts = starts[k1_idx]
-        for t_col, m1, m2, taxon_index, sz in zip(
-            k1_targets.tolist(),
-            m1_all[k1_idx].tolist(),
-            m2_all[k1_idx].tolist(),
-            col_to_taxon[k1_targets].tolist(),
-            sis_sizes_all[k1_starts].tolist(),
+        for idx, (t_col, m1, m2, taxon_index, sz) in enumerate(
+            zip(
+                k1_targets.tolist(),
+                m1_all[k1_idx].tolist(),
+                m2_all[k1_idx].tolist(),
+                col_to_taxon[k1_targets].tolist(),
+                sis_sizes_all[k1_starts].tolist(),
+            )
         ):
+            if progress is not None and (idx & 255) == 0:
+                progress(idx / n_targets)
             if t_col in cons_cols:
                 clade_metrics[t_col] = (
                     _STABLE_BOTH
@@ -703,21 +710,25 @@ def compute_sister_instability(
     kge2_idx = np.flatnonzero(k_all >= 2)
     if len(kge2_idx):
         k2_targets = uniq_targets[kge2_idx]
-        for (
+        for idx, (
             target_col, lo, hi, m1, m2, n_ch, n_s1, n_s2, pch1, pch2, taxon_index
-        ) in zip(
-            k2_targets.tolist(),
-            starts[kge2_idx].tolist(),
-            ends[kge2_idx].tolist(),
-            m1_all[kge2_idx].tolist(),
-            m2_all[kge2_idx].tolist(),
-            n_ch_all[kge2_idx].tolist(),
-            n_sis1_all[kge2_idx].tolist(),
-            n_sis2_all[kge2_idx].tolist(),
-            pch1_all[kge2_idx].tolist(),
-            pch2_all[kge2_idx].tolist(),
-            col_to_taxon[k2_targets].tolist(),
+        ) in enumerate(
+            zip(
+                k2_targets.tolist(),
+                starts[kge2_idx].tolist(),
+                ends[kge2_idx].tolist(),
+                m1_all[kge2_idx].tolist(),
+                m2_all[kge2_idx].tolist(),
+                n_ch_all[kge2_idx].tolist(),
+                n_sis1_all[kge2_idx].tolist(),
+                n_sis2_all[kge2_idx].tolist(),
+                pch1_all[kge2_idx].tolist(),
+                pch2_all[kge2_idx].tolist(),
+                col_to_taxon[k2_targets].tolist(),
+            )
         ):
+            if progress is not None and (idx & 255) == 0:
+                progress((n_k1 + idx) / n_targets)
             k = hi - lo
             sisters = sister_cols[lo:hi]
             s_arr = sis_sizes_all[lo:hi]
@@ -796,6 +807,7 @@ def compute_sister_instability_from_arrays(
     row_indices_2: Sequence[int],
     clade_columns: Sequence[int] = (),
     packed_threshold: int = _PACKED_JACCARD_THRESHOLD,
+    progress: Callable[[float], None] | None = None,
 ) -> tuple[dict[int, CladeInstabilityMetrics], list[dict[str, Any]]]:
     """Compute unified clade- and tip-level Sister-Clade Jaccard Instability."""
     leaves = _normalise_leaf_names(leaf_names)
@@ -810,6 +822,7 @@ def compute_sister_instability_from_arrays(
         row_indices_1=row_indices_1,
         row_indices_2=row_indices_2,
         clade_columns=clade_columns,
+        progress=progress,
     )
 
 
@@ -822,6 +835,7 @@ def compute_sister_instability_from_npz(
     packed_clades: np.ndarray | None = None,
     leaf_names: Sequence[str] | None = None,
     packed_threshold: int = _PACKED_JACCARD_THRESHOLD,
+    progress: Callable[[float], None] | None = None,
 ) -> tuple[dict[int, CladeInstabilityMetrics], list[dict[str, Any]]]:
     """Load minimal v3 split arrays from ``snapshot`` and compute instability."""
     loaded_packed, split_table, split_ids, leaves = _load_split_arrays(
@@ -836,6 +850,7 @@ def compute_sister_instability_from_npz(
         row_indices_2=row_indices_2,
         clade_columns=clade_columns,
         packed_threshold=packed_threshold,
+        progress=progress,
     )
 
 

@@ -8,9 +8,11 @@ two-consensus-tree Compare workflow, and the scatter / tanglegram rendering.
 """
 
 import functools
+import json
 import re
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from dash import (
@@ -34,7 +36,7 @@ from ..icons import icon
 from ..logger import add_log, notif_id
 from ..theme import get_template, DARK_TEMPLATE
 from ..plot_utils import retheme_figure
-from ..ui.widgets import stop_button
+from ..ui.widgets import computing_banner
 from . import persistent_worker
 from ._helpers import _save_file_dialog
 from .compute import _get_executor
@@ -984,6 +986,7 @@ def _build_scatter_patch(
     tip_taxon: str | None = None,
     resolution: dict[int, Any] | None = None,
     click_data: dict[str, Any] | None = None,
+    matching_columns: set[int] | None = None,
 ) -> tuple[Patch, int]:
     """Build a Patch updating scatter trace 0 (points/color) and trace 1 (ring)."""
     df = pd.DataFrame(store_data)
@@ -1012,10 +1015,16 @@ def _build_scatter_patch(
         max_instability=float(max_instab) if max_instab is not None else None,
     )
     if tip_taxon is not None and resolution is not None and not df_plot.empty:
-        keep = [
-            tip_taxon in (resolution.get(int(sid)) or {}).get("tip_names", ())
-            for sid in df_plot["split_id"]
-        ]
+        if matching_columns is not None:
+            keep = [
+                (resolution.get(int(sid)) or {}).get("column_j") in matching_columns
+                for sid in df_plot["split_id"]
+            ]
+        else:
+            keep = [
+                tip_taxon in (resolution.get(int(sid)) or {}).get("tip_names", ())
+                for sid in df_plot["split_id"]
+            ]
         df_plot = df_plot.loc[keep]
 
     patch = Patch()
@@ -1178,6 +1187,105 @@ def _cached_counts_for_columns(entry, columns):
     return values[columns].astype(np.int64, copy=False).tolist(), n_trees
 
 
+def _records_from_store(store_data: Any) -> list[dict[str, Any]] | None:
+    """Accept either legacy inline record lists or a lightweight result-key ref."""
+    if isinstance(store_data, list):
+        return store_data or None
+    if isinstance(store_data, dict) and store_data.get("result_key"):
+        cached = state.get_clade_frequency_result(store_data["result_key"])
+        if cached is not None:
+            return cached.get("records") or None
+    return None
+
+
+def _open_clade_catalog_arrays(snap: Any, leaf_names: list[str] | None = None):
+    """Load only clade-catalog arrays (skipping clade_columns, heights, splits)."""
+    prefix = (
+        "rooted_facts"
+        if "rooted_facts_format_version" in snap.files
+        else "sparse_snapshot"
+    )
+    leaves = (
+        leaf_names
+        if leaf_names is not None
+        else [str(x).strip("'\"") for x in snap[f"{prefix}_leaf_names"]]
+    )
+    return leaves, snap[f"{prefix}_packed_clades"]
+
+
+def _decode_clade_tip_names(
+    source_distmat: str,
+    column_j: int,
+    *,
+    leaf_names: list[str] | None = None,
+) -> frozenset[str]:
+    """Decode one clicked clade column to its taxon-name frozenset lazily."""
+    snap_path = state.get_snapshots_path(source_distmat)
+    with np.load(snap_path, allow_pickle=False) as snap:
+        leaves, data = _open_clade_catalog_arrays(snap, leaf_names=leaf_names)
+        row_bytes = np.asarray(data[int(column_j)], dtype=np.uint8)
+        indices = np.flatnonzero(
+            np.unpackbits(row_bytes, bitorder="little")[: len(leaves)]
+        ).tolist()
+    return frozenset(leaves[idx] for idx in indices)
+
+
+def _columns_containing_taxon(
+    source_distmat: str,
+    columns: list[int],
+    tip_taxon: str,
+    *,
+    leaf_names: list[str] | None = None,
+) -> set[int]:
+    """Return the subset of ``columns`` containing ``tip_taxon`` without decoding tuples."""
+    if not columns:
+        return set()
+    snap_path = state.get_snapshots_path(source_distmat)
+    with np.load(snap_path, allow_pickle=False) as snap:
+        leaves, data = _open_clade_catalog_arrays(snap, leaf_names=leaf_names)
+        try:
+            taxon_idx = leaves.index(tip_taxon)
+        except ValueError:
+            return set()
+        cols_arr = np.asarray(columns, dtype=np.intp)
+        member = ((data[cols_arr, taxon_idx >> 3] >> (taxon_idx & 7)) & 1) != 0
+    return {int(col) for col in cols_arr[member].tolist()}
+
+
+def _matching_columns_for_tip(
+    cached: dict[str, Any],
+    tip_taxon: str,
+) -> set[int] | None:
+    """Return lazy column matches for ``tip_taxon``, or ``None`` if eagerly decoded."""
+    tip_cache = cached.get("tip_filter_cache")
+    if isinstance(tip_cache, dict) and tip_taxon in tip_cache:
+        return tip_cache[tip_taxon]
+    resolution = cached.get("resolution") or {}
+    if not any(
+        isinstance(entry, dict) and entry.get("tip_names") is None
+        for entry in resolution.values()
+    ):
+        return None
+    source_distmat = cached.get("source_distmat")
+    all_cols = [
+        int(entry["column_j"])
+        for entry in resolution.values()
+        if isinstance(entry, dict) and "column_j" in entry
+    ]
+    matches = (
+        _columns_containing_taxon(
+            str(source_distmat),
+            all_cols,
+            tip_taxon,
+            leaf_names=cached.get("leaf_names"),
+        )
+        if source_distmat
+        else set()
+    )
+    cached.setdefault("tip_filter_cache", {})[tip_taxon] = matches
+    return matches
+
+
 def _finalize_clade_comparison_job(
     ref: JobRef,
     result: Any,
@@ -1213,13 +1321,19 @@ def _finalize_clade_comparison_job(
         else:
             membership = f"{context.label_2} only"
 
-        split_key = tuple(int(index) for index in row["split_key"])
-        try:
-            tip_names = frozenset(str(leaf_names[index]) for index in split_key)
-        except IndexError as exc:
-            raise ValueError(
-                "clade-frequency split references an unknown leaf index"
-            ) from exc
+        raw_split_key = row.get("split_key")
+        if raw_split_key is not None:
+            split_key = tuple(int(index) for index in raw_split_key)
+            try:
+                tip_names: frozenset[str] | None = frozenset(
+                    str(leaf_names[index]) for index in split_key
+                )
+            except IndexError as exc:
+                raise ValueError(
+                    "clade-frequency split references an unknown leaf index"
+                ) from exc
+        else:
+            tip_names = None
 
         clade_instab = row.get("clade_instability")
         split_id = len(records)
@@ -1271,6 +1385,8 @@ def _finalize_clade_comparison_job(
         {
             "records": records,
             "resolution": resolution,
+            "leaf_names": [str(name) for name in leaf_names],
+            "source_distmat": context.source_distmat,
             "figure": figure.to_dict(),
             "pair": (context.uid_1, context.uid_2),
             "label_1": context.label_1,
@@ -1317,7 +1433,14 @@ def _resolved_clade(click_data, expected_pair=None):
         cached.get("pair", ())
     ):
         return None
-    return cached.get("resolution", {}).get(int(split_id))
+    entry = cached.get("resolution", {}).get(int(split_id))
+    if entry is not None and entry.get("tip_names") is None:
+        entry["tip_names"] = _decode_clade_tip_names(
+            entry["source_distmat"],
+            int(entry["column_j"]),
+            leaf_names=cached.get("leaf_names"),
+        )
+    return entry
 
 
 def register_clade_explore_callbacks():
@@ -1512,19 +1635,22 @@ def register_clade_explore_callbacks():
     ):
         """Patch scatter ``data[0]`` and tip-filter banner, stacking tip + control filters."""
         hide_banner = {"display": "none"}
-        if not store_data:
+        records = _records_from_store(store_data)
+        if not records:
             return no_update, hide_banner, ""
 
         tip_taxon = None
         resolution = None
+        matching_columns = None
         if isinstance(tip_filter, dict) and tip_filter.get("taxon"):
             cached = state.get_clade_frequency_result(tip_filter.get("result_key"))
             if cached is not None:
                 tip_taxon = str(tip_filter["taxon"])
                 resolution = cached.get("resolution", {})
+                matching_columns = _matching_columns_for_tip(cached, tip_taxon)
 
         patch, n_shown = _build_scatter_patch(
-            store_data,
+            records,
             color_by=color_by,
             clade_size_range=clade_size_range,
             instability_range=instability_range,
@@ -1532,6 +1658,7 @@ def register_clade_explore_callbacks():
             tip_taxon=tip_taxon,
             resolution=resolution,
             click_data=click_data,
+            matching_columns=matching_columns,
         )
         if tip_taxon is None:
             return patch, hide_banner, ""
@@ -1948,6 +2075,19 @@ def register_clade_explore_callbacks():
             max_clade_size=int(max_size) if max_size is not None else None,
         )
 
+        progress_path = str(
+            Path(snapshots_path).with_name("clade_compare.progress")
+        )
+        try:
+            Path(progress_path).write_text(
+                json.dumps(
+                    {"fraction": 0.0, "phase": "starting", "label": "Preparing…"}
+                ),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
         try:
             job_ref = job_manager.submit(
                 _get_executor(),
@@ -1973,9 +2113,12 @@ def register_clade_explore_callbacks():
                 full_distmat_names=full_names,
                 row_indices_1=row_indices_1,
                 row_indices_2=row_indices_2,
+                include_split_keys=False,
+                progress_path=progress_path,
                 metadata={
                     "display_name": "Clade Frequency Comparison",
                     "source_distmat": source_1,
+                    "progress_path": progress_path,
                 },
                 finalizer=partial(
                     _finalize_clade_comparison_job,
@@ -1991,20 +2134,16 @@ def register_clade_explore_callbacks():
             add_log(message, "WARNING")
             return error(message)
 
-        spinner = dmc.Group(
-            [
-                dmc.Loader(size="sm", type="dots"),
-                dmc.Text(
-                    f"Comparing {len(columns)} consensus-tree clades…",
-                    size="sm",
-                    c="dimmed",
-                ),
-                stop_button("clade-compare"),
-            ],
-            gap="sm",
+        banner = computing_banner(
+            title="Comparing Clade Frequencies...",
+            message=(
+                f"Comparing {len(columns):,} consensus-tree clades in background."
+            ),
+            which="clade-compare",
+            show_progress=True,
         )
         return (
-            spinner,
+            banner,
             None,
             {},
             True,
@@ -2071,8 +2210,8 @@ def register_clade_explore_callbacks():
                     size="sm",
                 )
             else:
-                store_data = cached["records"]
                 result_key = payload["result_key"]
+                store_data = {"result_key": result_key}
                 output = dcc.Graph(
                     id="clade-freq-scatter",
                     figure=cached["figure"],
@@ -2225,7 +2364,7 @@ def register_clade_explore_callbacks():
     )
     def update_click_marker(click_data, store_data):
         """Patch only scatter overlay trace 1 (single-clade ring) without altering data[0]."""
-        if not store_data:
+        if not _records_from_store(store_data):
             return no_update
         patch = Patch()
         if isinstance(click_data, dict) and click_data.get("kind", "clade") == "clade":

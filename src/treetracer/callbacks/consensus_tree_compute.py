@@ -715,11 +715,14 @@ def submit_consensus_tree_job(
     translate_maps = {
         fs: db_manager.get_translate_map(fs) for fs in unique_sources
     }
-    source_preambles = {
-        fs: db_manager._source_preambles.get(fs)
-        for fs in unique_sources
-        if fs in getattr(db_manager, "_source_preambles", {})
-    }
+    # Only the canonical source's preamble is emitted in the exported NEXUS.
+    canonical_source = matched_records[0]["file_source"]
+    preambles_map = getattr(db_manager, "_source_preambles", {})
+    source_preambles = (
+        {canonical_source: preambles_map.get(canonical_source)}
+        if canonical_source in preambles_map
+        else {}
+    )
 
     tree_names = tuple(str(r["name"]) for r in matched_records)
     context_selection = copy.deepcopy(selection)
@@ -803,6 +806,7 @@ def submit_consensus_tree_job(
         is_rooted=distmat_is_rooted,
         summary_method=summary_method,
         progress_path=progress_path,
+        include_counts=False,
         metadata={
             "display_name": f"{mode} {summary_method} summary tree",
             "mode": mode,

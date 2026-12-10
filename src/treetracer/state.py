@@ -500,6 +500,17 @@ def _next_consensus_tree_name(source_distmat, mode, run, summary_method="mcc"):
     return f"{source_distmat}_{mode}_consensus_tree_{n}"
 
 
+# Server-only keys kept on ``_consensus_tree_registry`` entries for
+# server-side clade comparisons (via ``get_consensus_tree_registry_entry``)
+# but omitted from the browser ``dcc.Store`` snapshot returned by
+# ``get_consensus_tree_registry``.
+_SERVER_ONLY_REGISTRY_KEYS = frozenset({
+    "counts",
+    "cols_in_consensus_tree",
+    "tree_names",
+})
+
+
 def register_consensus_tree(*, source_distmat, mode, run, uuid, consensus_tree,
                  selection, log_clade_credibility,
                  consensus_tree_log_posterior=None, tree_names=None,
@@ -532,10 +543,8 @@ def register_consensus_tree(*, source_distmat, mode, run, uuid, consensus_tree,
     source row; for MrHIPSTR they come from the synthesized topology. These are
     the interned bipartition IDs of the summary tree's own clades; the Clade
     Frequency Comparison filter wraps them in a ``set`` once per Compare click
-    for O(1) membership.
-    Stored as a sorted list because the registry travels through the
-    browser-side ``consensus-tree-registry-store`` and ``frozenset`` is not
-    JSON-serialisable.
+    for O(1) membership. Kept server-side on ``_consensus_tree_registry``
+    (omitted from the browser ``consensus-tree-registry-store`` snapshot).
     """
     method = _normalise_summary_method(summary_method)
     if height_method is None:
@@ -584,11 +593,9 @@ def register_consensus_tree(*, source_distmat, mode, run, uuid, consensus_tree,
         "n_trees": len(tree_names) if tree_names is not None else 0,
         "counts": (np.asarray(counts, dtype=np.int32)
                    if counts is not None else None),
-        # Stored as a plain list (JSON-serialisable) because the
-        # registry payload flows through ``consensus-tree-registry-store`` in
-        # the browser. Callers that need O(1) membership wrap with
-        # ``set(...)`` at use time — cheap (~few hundred ints) and
-        # only paid once per Compare click.
+        # Kept server-side (omitted from the browser store snapshot by
+        # ``get_consensus_tree_registry``); stored as a sorted list for
+        # deterministic server-side access via ``get_consensus_tree_registry_entry``.
         "cols_in_consensus_tree": (sorted(cols_in_consensus_tree)
                         if cols_in_consensus_tree is not None else None),
         # Flipped True by ``rename_consensus_tree`` once the user has confirmed a
@@ -655,7 +662,10 @@ def rename_consensus_tree(name_or_uuid, new_name):
 
 def get_consensus_tree_registry():
     """Snapshot the registry for a dcc.Store payload."""
-    return list(_consensus_tree_registry)
+    return [
+        {k: v for k, v in e.items() if k not in _SERVER_ONLY_REGISTRY_KEYS}
+        for e in _consensus_tree_registry
+    ]
 
 
 def get_consensus_tree_registry_entry(uid):

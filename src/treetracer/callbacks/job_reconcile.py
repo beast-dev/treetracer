@@ -192,60 +192,53 @@ def _read_phase_progress(ref: JobRef, progress_path: Any):
     return percentage, f"{label} ({percentage:.0f}%)"
 
 
+_PROGRESS_BAR_KINDS = frozenset({"rf", "mds", "consensus", "clade_compare"})
+
+
+def _matches_progress_which(which: Any, kind: str | None) -> bool:
+    if kind == "consensus":
+        return str(which).startswith("consensus")
+    if kind == "clade_compare":
+        return which == "clade-compare"
+    return kind is not None and which == kind
+
+
 def _progress_component_updates(
     component_ids: Any,
-    rf_progress: tuple[Any, Any],
-    mds_progress: tuple[Any, Any],
-    consensus_progress: tuple[Any, Any],
+    active_kind: str | None,
+    progress: tuple[Any, Any],
     *,
     position: int,
 ) -> list[Any]:
-    """Map RF/MDS/consensus progress to only the mounted components.
+    """Map the active job's progress to only its mounted Dash components.
 
     Dash rejects a callback response if it names a concrete Output component
-    that is not currently mounted. RF and MDS banners are mutually exclusive
-    dynamic children, so wildcard Outputs plus their matched IDs are required
-    here. Unknown matches receive ``no_update`` defensively.
+    that is not currently mounted. RF, MDS, consensus, and Clade Compare
+    banners are dynamic children, so wildcard Outputs plus their matched IDs
+    are required here. Unmatched IDs receive ``no_update`` defensively.
     """
-    updates = []
-    for component_id in component_ids or []:
-        which = (
-            component_id.get("which")
-            if isinstance(component_id, Mapping)
-            else None
-        )
-        if which == "rf":
-            updates.append(rf_progress[position])
-        elif which == "mds":
-            updates.append(mds_progress[position])
-        elif str(which).startswith("consensus"):
-            updates.append(consensus_progress[position])
-        else:
-            updates.append(no_update)
-    return updates
+    value = progress[position]
+    return [
+        value
+        if isinstance(cid, Mapping)
+        and _matches_progress_which(cid.get("which"), active_kind)
+        else no_update
+        for cid in (component_ids or [])
+    ]
 
 
 def _dynamic_progress_outputs(
     progress_bar_ids: Any,
     progress_label_ids: Any,
-    rf_progress: tuple[Any, Any] = (no_update, no_update),
-    mds_progress: tuple[Any, Any] = (no_update, no_update),
-    consensus_progress: tuple[Any, Any] = (no_update, no_update),
+    active_kind: str | None = None,
+    progress: tuple[Any, Any] = (no_update, no_update),
 ) -> tuple[list[Any], list[Any]]:
     return (
         _progress_component_updates(
-            progress_bar_ids,
-            rf_progress,
-            mds_progress,
-            consensus_progress,
-            position=0,
+            progress_bar_ids, active_kind, progress, position=0
         ),
         _progress_component_updates(
-            progress_label_ids,
-            rf_progress,
-            mds_progress,
-            consensus_progress,
-            position=1,
+            progress_label_ids, active_kind, progress, position=1
         ),
     )
 
@@ -354,9 +347,7 @@ def register_job_reconciliation_callbacks():
                 *progress_outputs,
             )
 
-        rf_progress = (no_update, no_update)
-        mds_progress = (no_update, no_update)
-        consensus_progress = (no_update, no_update)
+        progress = (no_update, no_update)
         terminal_event = no_update
 
         if snapshot.terminal is not None:
@@ -387,18 +378,14 @@ def register_job_reconciliation_callbacks():
                 )
 
             terminal_progress = snapshot if delivery is None else delivery
-            if active.kind == "rf":
-                rf_progress = _terminal_progress(terminal_progress)
-            elif active.kind == "mds":
-                mds_progress = _terminal_progress(terminal_progress)
-            elif active.kind == "consensus":
-                consensus_progress = _terminal_progress(terminal_progress)
+            if active.kind in _PROGRESS_BAR_KINDS:
+                progress = _terminal_progress(terminal_progress)
         elif active.kind == "rf":
-            rf_progress = _read_rf_progress(active, rf_progress_path)
+            progress = _read_rf_progress(active, rf_progress_path)
         elif active.kind == "mds":
-            mds_progress = _read_phase_progress(active, mds_progress_path)
-        elif active.kind == "consensus":
-            consensus_progress = _read_phase_progress(
+            progress = _read_phase_progress(active, mds_progress_path)
+        elif active.kind in {"consensus", "clade_compare"}:
+            progress = _read_phase_progress(
                 active, snapshot.metadata.get("progress_path")
             )
         elif (n_intervals or 0) % 20 == 0:
@@ -414,9 +401,8 @@ def register_job_reconciliation_callbacks():
         progress_outputs = _dynamic_progress_outputs(
             progress_bar_ids,
             progress_label_ids,
-            rf_progress,
-            mds_progress,
-            consensus_progress,
+            active.kind,
+            progress,
         )
         return (
             False,

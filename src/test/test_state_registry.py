@@ -327,3 +327,35 @@ def test_rename_consensus_tree_persists_across_delete_lookup():
     state.rename_consensus_tree(a["name"], "renamed")
     assert state.delete_consensus_tree("renamed") is True
     assert state.get_consensus_tree_registry() == []
+
+
+def test_browser_registry_snapshot_omits_server_only_fields():
+    uid = state.cache_consensus_tree(b"#NEXUS\nbegin trees;\nEnd;\n")
+    entry = state.register_consensus_tree(
+        source_distmat="RF_001",
+        mode="Between",
+        run=None,
+        uuid=uid,
+        consensus_tree={"group": None, "treenum": None, "tree_name": "MrHIPSTR"},
+        selection=[["g", 1]],
+        log_clade_credibility=-1.0,
+        summary_method="mrhipstr",
+        tree_names=["g/STATE_1"],
+        counts=np.array([2, 1, 2], dtype=np.int32),
+        cols_in_consensus_tree={0, 2},
+    )
+
+    # Full server-side entry retains counts / cols / tree_names.
+    server_entry = state.get_consensus_tree_registry_entry(uid)
+    assert server_entry is entry
+    np.testing.assert_array_equal(server_entry["counts"], [2, 1, 2])
+    assert server_entry["cols_in_consensus_tree"] == [0, 2]
+    assert server_entry["tree_names"] == ["g/STATE_1"]
+
+    # Browser dcc.Store snapshot omits all heavy/server-only fields.
+    store_payload = state.get_consensus_tree_registry()
+    assert len(store_payload) == 1
+    for hidden in ("counts", "cols_in_consensus_tree", "tree_names"):
+        assert hidden not in store_payload[0]
+    assert store_payload[0]["uuid"] == uid
+    assert store_payload[0]["selection"] == [["g", 1]]

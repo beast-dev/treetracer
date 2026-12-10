@@ -179,6 +179,77 @@ def test_count_sparse_columns_can_limit_work_to_requested_columns():
     )
 
 
+def test_count_sparse_columns_preserves_order_handles_edge_cases_and_uint16():
+    _, _, sparse = rf_distance_with_sparse_snapshots_from_newick_iter(
+        list(NAMES),
+        iter(TREES),
+        [{}],
+        [0] * len(TREES),
+        rooted=True,
+    )
+    presence = dense_presence_from_sparse(sparse)
+
+    # Unsorted requested columns + duplicate rows match dense sum in caller order.
+    unsorted = [sparse.n_clades - 1, 0, 2, 1]
+    dup_rows = [2, 0, 2, 1]
+    got = count_sparse_columns(sparse, dup_rows, columns=unsorted)
+    assert got.dtype == np.int64
+    np.testing.assert_array_equal(
+        got,
+        presence[dup_rows][:, unsorted].sum(axis=0),
+    )
+
+    # Empty rows and empty requested columns.
+    np.testing.assert_array_equal(
+        count_sparse_columns(sparse, [], columns=unsorted),
+        np.zeros(len(unsorted), dtype=np.int64),
+    )
+    np.testing.assert_array_equal(
+        count_sparse_columns(sparse, [0, 1], columns=[]),
+        np.zeros(0, dtype=np.int64),
+    )
+
+    # >255 rows exercises the uint16 accumulator path without overflowing uint8.
+    many_rows = [0] * 300
+    got_many = count_sparse_columns(sparse, many_rows, columns=unsorted)
+    np.testing.assert_array_equal(got_many, presence[0, unsorted].astype(np.int64) * 300)
+
+    # Invalid requested columns raise IndexError.
+    for bad in ([-1], [sparse.n_clades], [1, 1]):
+        with pytest.raises(IndexError):
+            count_sparse_columns(sparse, [0], columns=bad)
+
+
+def test_sparse_clade_sizes_matches_decoded_tip_indices_and_validates_columns():
+    from treetracer.rf.sparse_snapshots import (
+        sparse_clade_sizes,
+        sparse_clade_tip_indices,
+    )
+
+    _, _, sparse = rf_distance_with_sparse_snapshots_from_newick_iter(
+        list(NAMES),
+        iter(TREES),
+        [{}],
+        [0] * len(TREES),
+        rooted=True,
+    )
+    expected = np.array(
+        [len(tips) for tips in sparse_clade_tip_indices(sparse)],
+        dtype=np.int64,
+    )
+    all_sizes = sparse_clade_sizes(sparse)
+    assert all_sizes.dtype == np.int64
+    np.testing.assert_array_equal(all_sizes, expected)
+
+    subset = [sparse.n_clades - 1, 0, 2]
+    np.testing.assert_array_equal(sparse_clade_sizes(sparse, subset), expected[subset])
+    np.testing.assert_array_equal(sparse_clade_sizes(sparse, []), np.zeros(0, dtype=np.int64))
+    assert sparse_clade_tip_indices(sparse, []) == []
+    for bad in ([-1], [sparse.n_clades]):
+        with pytest.raises(IndexError):
+            sparse_clade_sizes(sparse, bad)
+
+
 def test_rf_worker_writes_only_sparse_unrooted_snapshot(tmp_path):
     matrix_path = tmp_path / "RF_SPARSE.npy"
 

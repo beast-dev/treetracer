@@ -13,7 +13,10 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
-from dash import dcc, html, callback, Input, Output, State, no_update, Patch, ALL, ctx
+from dash import (
+    dcc, html, callback, clientside_callback,
+    Input, Output, State, no_update, Patch, ALL, ctx,
+)
 import dash_mantine_components as dmc
 import plotly.graph_objects as go
 import numpy as np
@@ -2508,3 +2511,36 @@ def register_clade_explore_callbacks():
             _TANGLEGRAM_HIGHLIGHT_RIGHT: _highlight_overlay_trace(tips2, highlight),
             _TANGLEGRAM_CONNECTORS: _connector_overlay_trace(tips1, tips2, highlight),
         })
+
+    @callback(
+        Output("export-clade-scatter-button", "disabled"),
+        Input("clade-freq-result-key-store", "data"),
+    )
+    def toggle_clade_scatter_export_button(result_key):
+        return not bool(result_key and state.get_clade_frequency_result(result_key))
+
+    @callback(
+        Output("export-clade-tanglegram-button", "disabled"),
+        Input("clade-freq-tanglegram-pair-store", "data"),
+    )
+    def toggle_clade_tanglegram_export_button(pair):
+        return not bool(pair)
+
+    # ------ export SVG (same client-side path as treespace / within_run / diagnostics) ------
+    clientside_callback(
+        "function(n){return (n && window.ttExportSvg)"
+        " ? window.ttExportSvg('clade-freq-scatter', 'clade_frequencies.svg')"
+        " : window.dash_clientside.no_update;}",
+        Output("notifications-container", "children", allow_duplicate=True),
+        Input("export-clade-scatter-button", "n_clicks"),
+        prevent_initial_call=True,
+    )
+
+    clientside_callback(
+        "function(n){return (n && window.ttExportSvg)"
+        " ? window.ttExportSvg('clade-freq-tanglegram', 'tanglegram.svg')"
+        " : window.dash_clientside.no_update;}",
+        Output("notifications-container", "children", allow_duplicate=True),
+        Input("export-clade-tanglegram-button", "n_clicks"),
+        prevent_initial_call=True,
+    )

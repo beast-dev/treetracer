@@ -296,6 +296,16 @@ def test_range_sliders_layout_and_dynamic_size_bounds():
     assert isinstance(clade_toggle, dmc.Switch)
     assert clade_toggle.label == "Connect clade"
     assert clade_toggle.checked is False
+    for btn_id in ("export-clade-scatter-button", "export-clade-tanglegram-button"):
+        btn = by_id[btn_id]
+        assert isinstance(btn, dmc.Button)
+        assert btn.children == "Export"
+        assert btn.disabled is True
+
+    scatter_exp = _registered_callback("toggle_clade_scatter_export_button")
+    tangle_exp = _registered_callback("toggle_clade_tanglegram_export_button")
+    assert scatter_exp(None) is True
+    assert tangle_exp(None) is True and tangle_exp(["u1", "u2"]) is False
 
     sync_bounds = _registered_callback("sync_clade_size_slider_bounds")
 
@@ -304,6 +314,7 @@ def test_range_sliders_layout_and_dynamic_size_bounds():
         "k-big",
         {"records": [{"clade_size": 2}, {"clade_size": 120}]},
     )
+    assert scatter_exp("k-big") is False
     new_max, marks, new_val = sync_bounds("k-big", [5, 50], 50)
     assert new_max == 120
     assert marks[0]["value"] == 2 and marks[-1]["value"] == 120

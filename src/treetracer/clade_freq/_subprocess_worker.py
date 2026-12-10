@@ -72,17 +72,22 @@ def compute_clade_frequencies_worker_entry(
     row_indices_1: list[int] | None = None,
     row_indices_2: list[int] | None = None,
     include_split_keys: bool = True,
+    progress_path: str | None = None,
 ) -> dict[str, Any]:
     """Compute frequencies and decode only requested snapshot columns."""
     import time
 
     import numpy as np
 
+    from ..consensus_tree._subprocess_worker import _progress_reporter
+
     started = time.perf_counter()
+    stage = _progress_reporter(progress_path)
     columns = sorted({int(column) for column in columns})
     if any(column < 0 for column in columns):
         raise ValueError("clade column IDs must be non-negative")
 
+    stage(0.0, 0.08, "Loading snapshot…")
     with np.load(snapshots_path, allow_pickle=False) as snapshot:
         from ..rf.sparse_snapshots import (
             snapshot_has_generic_sparse_snapshot,
@@ -110,6 +115,7 @@ def compute_clade_frequencies_worker_entry(
                 f"{n_clades}-column RF snapshot"
             )
 
+        count_progress = stage(0.08, 0.16, "Counting clade frequencies…")
         selected_counts_1, denominator_1 = _counts_for_columns(
             sparse_snapshot=sparse_snapshot,
             columns=columns,
@@ -118,6 +124,7 @@ def compute_clade_frequencies_worker_entry(
             tree_names=tree_names_1,
             full_distmat_names=full_distmat_names,
         )
+        count_progress(0.5)
         selected_counts_2, denominator_2 = _counts_for_columns(
             sparse_snapshot=sparse_snapshot,
             columns=columns,
@@ -128,12 +135,14 @@ def compute_clade_frequencies_worker_entry(
         )
 
         if include_split_keys:
+            stage(0.16, 0.20, "Decoding clades…")
             selected_keys = sparse_clade_tip_indices(
                 sparse_snapshot,
                 columns,
             )
             selected_sizes = [len(key) for key in selected_keys]
         else:
+            stage(0.16, 0.18, "Reading clade sizes…")
             selected_keys = None
             selected_sizes = sparse_clade_sizes(
                 sparse_snapshot,
@@ -163,6 +172,9 @@ def compute_clade_frequencies_worker_entry(
         ):
             from .sister_instability import compute_sister_instability_from_npz
 
+            instab_progress = stage(
+                0.20, 0.94, "Computing sister-clade instability…"
+            )
             clade_metrics, tip_rows = compute_sister_instability_from_npz(
                 snapshot,
                 row_indices_1=row_indices_1,
@@ -170,9 +182,11 @@ def compute_clade_frequencies_worker_entry(
                 clade_columns=columns,
                 packed_clades=sparse_snapshot.packed_clades,
                 leaf_names=leaf_names,
+                progress=instab_progress,
             )
             has_instability = bool(tip_rows)
 
+        stage(0.94, 1.0, "Assembling results…")
         _metric_fields = (
             "clade_instability", "instab_1", "instab_2", "d_sis",
             "r2_sis", "n_eff_comb", "n_eff_1", "n_eff_2",

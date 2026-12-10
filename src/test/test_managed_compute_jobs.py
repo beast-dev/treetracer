@@ -837,6 +837,68 @@ def test_reconciler_drives_consensus_overlay_bars_from_progress_file(
     assert progress.fraction == 0.5
 
 
+def test_reconciler_drives_clade_compare_bar_from_progress_file(
+    monkeypatch,
+    tmp_path,
+):
+    manager = JobManager(id_factory=lambda: "clade-compare-progress-job")
+    monkeypatch.setattr(job_reconcile, "job_manager", manager)
+    progress_path = tmp_path / "clade_compare.progress"
+    progress_path.write_text(
+        json.dumps(
+            {
+                "fraction": 0.65,
+                "phase": "computing",
+                "label": "Computing sister-clade instability…",
+            }
+        ),
+        encoding="utf-8",
+    )
+    reconcile = _registered_callback(
+        "reconcile_compute_job",
+        job_reconcile.register_job_reconciliation_callbacks,
+    )
+    which = ("clade-compare", "rf", "consensus-treespace")
+    bar_ids = [{"type": "compute-progress-bar", "which": w} for w in which]
+    label_ids = [{"type": "compute-progress-label", "which": w} for w in which]
+
+    release = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        ref = manager.submit(
+            executor,
+            "clade_compare",
+            release.wait,
+            metadata={"progress_path": str(progress_path)},
+        )
+        try:
+            outputs = reconcile(
+                1,
+                None,
+                None,
+                None,
+                None,
+                None,
+                ref.as_dict(),
+                {"busy": False},
+                None,
+                None,
+                bar_ids,
+                label_ids,
+                [],
+            )
+            progress = manager.snapshot(ref).progress
+        finally:
+            release.set()
+
+    assert outputs[3] == [65.0, no_update, no_update]
+    assert outputs[4] == [
+        "Computing sister-clade instability… (65%)",
+        no_update,
+        no_update,
+    ]
+    assert progress.fraction == 0.65
+
+
 def test_reconciler_drives_rf_bar_across_computing_rooted_facts_and_saving(
     monkeypatch,
     tmp_path,

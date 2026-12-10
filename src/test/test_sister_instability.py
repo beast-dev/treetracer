@@ -649,3 +649,23 @@ def test_real_trees_end_to_end_uncompressed_parity(parsed_full):
     assert tips_opt == sorted(
         tips_opt, key=lambda r: (-r["d_sis"], -r["combined_instability"], r["taxon"])
     )
+
+
+def test_sister_instability_reports_monotonic_progress_across_k1_and_kge2():
+    """Progress callback receives monotonic fractions in [0, 1) across both loops."""
+    facts = _rooted_facts_from_newicks(_TOY_NEWICKS)
+    seen: list[float] = []
+    compute_sister_instability_from_arrays(
+        packed_clades=facts.packed_clades,
+        split_table=facts.split_table,
+        split_ids=facts.split_ids,
+        leaf_names=facts.leaf_names,
+        row_indices_1=[0, 1],
+        row_indices_2=[2, 3],
+        clade_columns=list(range(facts.n_clades)),
+        progress=seen.append,
+    )
+    assert seen
+    assert seen[0] == 0.0
+    assert all(0.0 <= f < 1.0 for f in seen)
+    assert seen == sorted(seen)

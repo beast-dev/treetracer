@@ -177,10 +177,18 @@ def test_clade_worker_sparse_snapshot_counts_selected_rows(tmp_path):
         "tree_names_2": list(names[2:]),
         "full_distmat_names": list(names),
     }
+    progress_path = tmp_path / "clade_compare.progress"
     sparse_result = compute_clade_frequencies_worker_entry(
         snapshots_path=str(sparse_path),
+        progress_path=str(progress_path),
         **kwargs,
     )
+    import json
+
+    progress_data = json.loads(progress_path.read_text(encoding="utf-8"))
+    assert progress_data["phase"] == "computing"
+    assert progress_data["label"] == "Assembling results…"
+    assert progress_data["fraction"] == pytest.approx(0.94)
 
     assert sparse_result["snapshot_input_mode"] == "sparse"
     assert sparse_result["leaf_names"] == ["A", "B", "C"]

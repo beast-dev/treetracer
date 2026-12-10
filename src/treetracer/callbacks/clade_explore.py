@@ -8,9 +8,11 @@ two-consensus-tree Compare workflow, and the scatter / tanglegram rendering.
 """
 
 import functools
+import json
 import re
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from dash import (
@@ -34,7 +36,7 @@ from ..icons import icon
 from ..logger import add_log, notif_id
 from ..theme import get_template, DARK_TEMPLATE
 from ..plot_utils import retheme_figure
-from ..ui.widgets import stop_button
+from ..ui.widgets import computing_banner
 from . import persistent_worker
 from ._helpers import _save_file_dialog
 from .compute import _get_executor
@@ -2073,6 +2075,19 @@ def register_clade_explore_callbacks():
             max_clade_size=int(max_size) if max_size is not None else None,
         )
 
+        progress_path = str(
+            Path(snapshots_path).with_name("clade_compare.progress")
+        )
+        try:
+            Path(progress_path).write_text(
+                json.dumps(
+                    {"fraction": 0.0, "phase": "starting", "label": "Preparing…"}
+                ),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
         try:
             job_ref = job_manager.submit(
                 _get_executor(),
@@ -2099,9 +2114,11 @@ def register_clade_explore_callbacks():
                 row_indices_1=row_indices_1,
                 row_indices_2=row_indices_2,
                 include_split_keys=False,
+                progress_path=progress_path,
                 metadata={
                     "display_name": "Clade Frequency Comparison",
                     "source_distmat": source_1,
+                    "progress_path": progress_path,
                 },
                 finalizer=partial(
                     _finalize_clade_comparison_job,
@@ -2117,20 +2134,16 @@ def register_clade_explore_callbacks():
             add_log(message, "WARNING")
             return error(message)
 
-        spinner = dmc.Group(
-            [
-                dmc.Loader(size="sm", type="dots"),
-                dmc.Text(
-                    f"Comparing {len(columns)} consensus-tree clades…",
-                    size="sm",
-                    c="dimmed",
-                ),
-                stop_button("clade-compare"),
-            ],
-            gap="sm",
+        banner = computing_banner(
+            title="Comparing Clade Frequencies...",
+            message=(
+                f"Comparing {len(columns):,} consensus-tree clades in background."
+            ),
+            which="clade-compare",
+            show_progress=True,
         )
         return (
-            spinner,
+            banner,
             None,
             {},
             True,

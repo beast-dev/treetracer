@@ -220,6 +220,36 @@ def test_count_sparse_columns_preserves_order_handles_edge_cases_and_uint16():
             count_sparse_columns(sparse, [0], columns=bad)
 
 
+def test_sparse_clade_sizes_matches_decoded_tip_indices_and_validates_columns():
+    from treetracer.rf.sparse_snapshots import (
+        sparse_clade_sizes,
+        sparse_clade_tip_indices,
+    )
+
+    _, _, sparse = rf_distance_with_sparse_snapshots_from_newick_iter(
+        list(NAMES),
+        iter(TREES),
+        [{}],
+        [0] * len(TREES),
+        rooted=True,
+    )
+    expected = np.array(
+        [len(tips) for tips in sparse_clade_tip_indices(sparse)],
+        dtype=np.int64,
+    )
+    all_sizes = sparse_clade_sizes(sparse)
+    assert all_sizes.dtype == np.int64
+    np.testing.assert_array_equal(all_sizes, expected)
+
+    subset = [sparse.n_clades - 1, 0, 2]
+    np.testing.assert_array_equal(sparse_clade_sizes(sparse, subset), expected[subset])
+    np.testing.assert_array_equal(sparse_clade_sizes(sparse, []), np.zeros(0, dtype=np.int64))
+    assert sparse_clade_tip_indices(sparse, []) == []
+    for bad in ([-1], [sparse.n_clades]):
+        with pytest.raises(IndexError):
+            sparse_clade_sizes(sparse, bad)
+
+
 def test_rf_worker_writes_only_sparse_unrooted_snapshot(tmp_path):
     matrix_path = tmp_path / "RF_SPARSE.npy"
 

@@ -578,6 +578,40 @@ def _count_dtype(n_rows: int) -> np.dtype:
     return np.dtype(np.int64)
 
 
+def _normalise_columns(
+    sparse_snapshot: SparseSnapshot,
+    columns: Sequence[int] | None,
+    *,
+    require_unique: bool = False,
+) -> np.ndarray:
+    if columns is None:
+        return np.arange(sparse_snapshot.n_clades, dtype=np.intp)
+    col_ids = np.asarray(columns)
+    if col_ids.ndim == 1 and col_ids.size == 0 and not isinstance(columns, np.ndarray):
+        return np.empty(0, dtype=np.intp)
+    if col_ids.ndim != 1 or col_ids.dtype.kind not in "iu":
+        raise TypeError("requested sparse columns must be integer-valued")
+    col_ids = col_ids.astype(np.intp, copy=False)
+    if col_ids.size and (
+        np.any(col_ids < 0) or np.any(col_ids >= sparse_snapshot.n_clades)
+    ):
+        raise IndexError(
+            "requested sparse columns must be unique and inside the catalog"
+            if require_unique
+            else "clade column is outside the sparse snapshot catalog"
+        )
+    if (
+        require_unique
+        and col_ids.size > 1
+        and not bool(np.all(col_ids[:-1] < col_ids[1:]))
+        and len(np.unique(col_ids)) != len(col_ids)
+    ):
+        raise IndexError(
+            "requested sparse columns must be unique and inside the catalog"
+        )
+    return col_ids
+
+
 def count_sparse_columns(
     sparse_snapshot: SparseSnapshot,
     rows: Sequence[int],
@@ -594,40 +628,16 @@ def count_sparse_columns(
             counts[sparse_snapshot.row_columns(int(row))] += 1
         return counts
 
-    requested = np.asarray(columns)
-    if (
-        requested.ndim == 1
-        and requested.size == 0
-        and not isinstance(columns, np.ndarray)
-    ):
-        return np.zeros(0, dtype=np.int64)
-    if requested.ndim != 1 or requested.dtype.kind not in "iu":
-        raise TypeError("requested sparse columns must be integer-valued")
-    if not len(requested):
-        return np.zeros(0, dtype=np.int64)
-    if np.any(requested < 0) or np.any(requested >= sparse_snapshot.n_clades):
-        raise IndexError(
-            "requested sparse columns must be unique and inside the catalog"
-        )
-    requested_u32 = requested.astype(np.uint32, copy=False)
-    is_strictly_ascending = len(requested_u32) <= 1 or bool(
-        np.all(requested_u32[:-1] < requested_u32[1:])
-    )
-    if not is_strictly_ascending and len(np.unique(requested_u32)) != len(
-        requested_u32
-    ):
-        raise IndexError(
-            "requested sparse columns must be unique and inside the catalog"
-        )
-    if not len(row_ids):
-        return np.zeros(len(requested_u32), dtype=np.int64)
+    requested = _normalise_columns(sparse_snapshot, columns, require_unique=True)
+    if not len(requested) or not len(row_ids):
+        return np.zeros(len(requested), dtype=np.int64)
     # Every validated CSR row holds unique column IDs, so indexed accumulation
     # into the narrowest unsigned counter matches per-row membership exactly
     # without O(rows * |columns| * log(n_taxa)) binary searches.
     full = np.zeros(sparse_snapshot.n_clades, dtype=_count_dtype(len(row_ids)))
     for row in row_ids:
         full[sparse_snapshot.row_columns(int(row))] += 1
-    return full[requested_u32].astype(np.int64)
+    return full[requested].astype(np.int64)
 
 
 def dense_presence_from_sparse(
@@ -656,6 +666,24 @@ def dense_clade_bits_from_sparse(
     )[:, : sparse_snapshot.n_taxa].copy()
 
 
+def sparse_clade_sizes(
+    sparse_snapshot: SparseSnapshot,
+    columns: Sequence[int] | None = None,
+) -> np.ndarray:
+    """Return canonical ``int64`` leaf counts without decoding tip-index tuples."""
+    col_ids = _normalise_columns(sparse_snapshot, columns)
+    if not len(col_ids):
+        return np.zeros(0, dtype=np.int64)
+    packed = sparse_snapshot.packed_clades
+    out = np.empty(len(col_ids), dtype=np.int64)
+    for start in range(0, len(col_ids), 4096):
+        block = packed[col_ids[start : start + 4096]]
+        out[start : start + len(block)] = np.bitwise_count(block).sum(
+            axis=1, dtype=np.int64
+        )
+    return out
+
+
 def sparse_clade_tip_indices(
     sparse_snapshot: SparseSnapshot,
     columns: Sequence[int] | None = None,
@@ -663,17 +691,7 @@ def sparse_clade_tip_indices(
     chunk_rows: int = 1024,
 ) -> list[tuple[int, ...]]:
     """Decode packed clades into canonical taxon-index tuples in chunks."""
-    if columns is None:
-        column_ids = np.arange(sparse_snapshot.n_clades, dtype=np.intp)
-    else:
-        column_ids = np.asarray(columns)
-        if column_ids.ndim != 1 or column_ids.dtype.kind not in "iu":
-            raise TypeError("clade columns must be a one-dimensional integer list")
-        column_ids = column_ids.astype(np.intp, copy=False)
-        if np.any(column_ids < 0) or np.any(
-            column_ids >= sparse_snapshot.n_clades
-        ):
-            raise IndexError("clade column is outside the sparse catalog")
+    column_ids = _normalise_columns(sparse_snapshot, columns)
     if chunk_rows <= 0:
         raise ValueError("chunk_rows must be positive")
 

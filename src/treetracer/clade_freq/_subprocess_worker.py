@@ -71,6 +71,7 @@ def compute_clade_frequencies_worker_entry(
     full_distmat_names: list[str] | None = None,
     row_indices_1: list[int] | None = None,
     row_indices_2: list[int] | None = None,
+    include_split_keys: bool = True,
 ) -> dict[str, Any]:
     """Compute frequencies and decode only requested snapshot columns."""
     import time
@@ -85,6 +86,7 @@ def compute_clade_frequencies_worker_entry(
     with np.load(snapshots_path, allow_pickle=False) as snapshot:
         from ..rf.sparse_snapshots import (
             snapshot_has_generic_sparse_snapshot,
+            sparse_clade_sizes,
             sparse_clade_tip_indices,
             sparse_snapshot_from_npz,
         )
@@ -125,10 +127,18 @@ def compute_clade_frequencies_worker_entry(
             full_distmat_names=full_distmat_names,
         )
 
-        selected_keys = sparse_clade_tip_indices(
-            sparse_snapshot,
-            columns,
-        )
+        if include_split_keys:
+            selected_keys = sparse_clade_tip_indices(
+                sparse_snapshot,
+                columns,
+            )
+            selected_sizes = [len(key) for key in selected_keys]
+        else:
+            selected_keys = None
+            selected_sizes = sparse_clade_sizes(
+                sparse_snapshot,
+                columns,
+            ).tolist()
         raw_leaf_names = sparse_snapshot.leaf_names
         leaf_names = [str(name).strip("'\"") for name in raw_leaf_names]
 
@@ -169,7 +179,9 @@ def compute_clade_frequencies_worker_entry(
         )
         rows = []
         for position, column in enumerate(columns):
-            split_key = selected_keys[position]
+            split_key = (
+                selected_keys[position] if selected_keys is not None else None
+            )
             metrics = clade_metrics.get(int(column))
             rows.append(
                 {
@@ -177,7 +189,7 @@ def compute_clade_frequencies_worker_entry(
                     "column_j": int(column),
                     "freq_1": float(frequencies_1[position]),
                     "freq_2": float(frequencies_2[position]),
-                    "clade_size": len(split_key),
+                    "clade_size": int(selected_sizes[position]),
                     **{
                         k: (getattr(metrics, k) if metrics is not None else None)
                         for k in _metric_fields

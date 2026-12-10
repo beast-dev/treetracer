@@ -435,7 +435,8 @@ def test_clade_terminal_keeps_rows_server_side_and_keys_click_resolution(
     first = render(first_event, ref.as_dict())
     second = render(second_event, ref.as_dict())
     assert len(first) == 6
-    assert len(first[1]) == 2
+    assert first[1] == {"result_key": ref.job_id}
+    assert len(state.get_clade_frequency_result(ref.job_id)["records"]) == 2
     assert first[2] == {}
     assert first[3] == ref.job_id
     assert first[4] is None
@@ -444,3 +445,152 @@ def test_clade_terminal_keeps_rows_server_side_and_keys_click_resolution(
 
     assert manager.acknowledge(ref, second[5]["terminal_revision"]) is True
     assert manager.snapshot(ref).acknowledged is True
+
+
+def test_clade_worker_lazy_mode_matches_eager_decoding_and_tip_filter(
+    monkeypatch,
+    tmp_path,
+):
+    from treetracer.rf import rf_distance_with_sparse_snapshots_from_newick_iter
+    from treetracer.rf.rooted_facts import (
+        rooted_facts_from_sparse,
+        rooted_facts_npz_payload,
+    )
+    from treetracer.rf.sparse_snapshots import sparse_snapshot_npz_payload
+
+    names = ["run1/t0", "run1/t1", "run2/t2", "run2/t3"]
+    newicks = [
+        "((A:1,B:1):1,(C:1,D:1):1):0;",
+        "((A:1,B:1):1,(C:1,D:1):1):0;",
+        "((A:1,C:1):1,(B:1,D:1):1):0;",
+        "(((A:1,B:1):1,C:1):1,D:1):0;",
+    ]
+    _, _, sparse = rf_distance_with_sparse_snapshots_from_newick_iter(
+        names, iter(newicks), [{}], [0] * len(newicks), rooted=True, lengths=True
+    )
+    facts = rooted_facts_from_sparse(sparse)
+
+    sparse_path = tmp_path / "RF_SPARSE_snapshots.npz"
+    rf_path = tmp_path / "RF_ROOTED_snapshots.npz"
+    np.savez(sparse_path, **sparse_snapshot_npz_payload(sparse))
+    np.savez(rf_path, **rooted_facts_npz_payload(facts))
+    cols = list(range(sparse.n_clades))
+
+    for distmat, snap_path in (("RF_SPARSE", sparse_path), ("RF_ROOTED", rf_path)):
+        common = dict(
+            snapshots_path=str(snap_path),
+            columns=cols,
+            counts_1=None,
+            counts_2=None,
+            n_trees_1=0,
+            n_trees_2=0,
+            tree_names_1=names[:2],
+            tree_names_2=names[2:],
+            full_distmat_names=names,
+            row_indices_1=[0, 1],
+            row_indices_2=[2, 3],
+        )
+        eager = compute_clade_frequencies_worker_entry(**common, include_split_keys=True)
+        lazy = compute_clade_frequencies_worker_entry(**common, include_split_keys=False)
+
+        assert len(lazy["rows"]) == len(eager["rows"])
+        assert lazy["tip_rows"] == eager["tip_rows"]
+        for r_lazy, r_eager in zip(lazy["rows"], eager["rows"]):
+            assert r_lazy["split_key"] is None
+            for k in (
+                "column_j",
+                "freq_1",
+                "freq_2",
+                "clade_size",
+                "clade_instability",
+                "d_sis",
+            ):
+                assert r_lazy[k] == r_eager[k]
+
+        monkeypatch.setattr(state, "get_snapshots_path", lambda _name, p=str(snap_path): p)
+        leaves = eager["leaf_names"]
+        eager_tips = {
+            r["column_j"]: frozenset(leaves[i] for i in r["split_key"])
+            for r in eager["rows"]
+        }
+        for col in cols:
+            assert (
+                clade_explore._decode_clade_tip_names(distmat, col, leaf_names=leaves)
+                == eager_tips[col]
+            )
+            assert clade_explore._decode_clade_tip_names(distmat, col) == eager_tips[col]
+        for taxon in leaves:
+            expected = {c for c, tips in eager_tips.items() if taxon in tips}
+            assert (
+                clade_explore._columns_containing_taxon(
+                    distmat, cols, taxon, leaf_names=leaves
+                )
+                == expected
+            )
+        assert clade_explore._columns_containing_taxon(distmat, cols, "MISSING") == set()
+        assert clade_explore._columns_containing_taxon(distmat, [], leaves[0]) == set()
+
+    # End-to-end lazy click decode + lazy tip filter via lightweight result_key store.
+    monkeypatch.setattr(state, "get_snapshots_path", lambda _name: str(rf_path))
+    monkeypatch.setattr(clade_explore, "add_log", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        clade_explore,
+        "_build_scatter_fig",
+        lambda *_a, **_k: SimpleNamespace(to_dict=lambda: {"data": [], "layout": {}}),
+    )
+    lazy_rf = compute_clade_frequencies_worker_entry(
+        snapshots_path=str(rf_path),
+        columns=cols,
+        counts_1=None,
+        counts_2=None,
+        n_trees_1=0,
+        n_trees_2=0,
+        tree_names_1=names[:2],
+        tree_names_2=names[2:],
+        full_distmat_names=names,
+        row_indices_1=[0, 1],
+        row_indices_2=[2, 3],
+        include_split_keys=False,
+    )
+    ctx_obj = clade_explore._CladeComparisonFinalizationContext(
+        source_distmat="RF_ROOTED",
+        uid_1="u1",
+        uid_2="u2",
+        label_1="G1",
+        label_2="G2",
+        consensus_columns_1=frozenset(cols),
+        consensus_columns_2=frozenset(cols),
+        min_clade_size=2,
+        exclusive_only=False,
+    )
+    ref = clade_explore.JobRef(job_id="lazy-job", kind="clade_compare", generation=1)
+    clade_explore._finalize_clade_comparison_job(ref, lazy_rf, context=ctx_obj)
+    cached = state.get_clade_frequency_result("lazy-job")
+    assert all(entry["tip_names"] is None for entry in cached["resolution"].values())
+
+    # Click resolution lazily decodes and caches tip_names.
+    resolved = clade_explore._resolved_clade(
+        {"result_key": "lazy-job", "split_id": 0},
+        expected_pair=("u1", "u2"),
+    )
+    assert isinstance(resolved["tip_names"], frozenset)
+    assert len(resolved["tip_names"]) >= 2
+
+    # Tip filter uses _columns_containing_taxon without eagerly decoding remaining clades.
+    filter_cb = _registered_callback(
+        "filter_clade_freq_plot",
+        clade_explore.register_clade_explore_callbacks,
+    )
+    patch, style, banner = filter_cb(
+        "clade_size",
+        [2, 10],
+        [0.0, 1.0],
+        False,
+        {"taxon": "A", "result_key": "lazy-job"},
+        {"result_key": "lazy-job"},
+        None,
+    )
+    assert style == {}
+    assert "A" in banner
+    assert "A" in cached["tip_filter_cache"]
+    assert len(patch.to_plotly_json()) > 0

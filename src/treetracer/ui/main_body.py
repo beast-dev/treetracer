@@ -270,7 +270,7 @@ def add_main_body():
                         "Compute MDS",
                         id="compute-mds-button",
                         variant="filled",
-                        color="blue",
+                        color="green",
                         size="sm",
                         disabled=True,
                     ),

@@ -155,7 +155,7 @@ def _add_within_run_panel():
                     dmc.Button(
                         html.Span("Export .trees", className="tt-analysis-action-text"),
                         id="within-run-export-trees",
-                        variant="filled", color="green", size="xs",
+                        variant="light", color="blue", size="xs",
                         disabled=True,
                         leftSection=icon("tabler:download", size=14),
                         className="tt-analysis-collapse-button",

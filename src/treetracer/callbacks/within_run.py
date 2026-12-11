@@ -194,7 +194,7 @@ def _selection_overlay_trace(xs, ys, customdata):
         marker=dict(
             size=12,
             color="rgba(0,0,0,0)",
-            line=dict(color="red", width=1.5),
+            line=dict(color="#e63946", width=1.5),
         ),
         customdata=customdata,
         hovertemplate="Tree #%{customdata[0]}: %{customdata[1]}<extra>selected</extra>",

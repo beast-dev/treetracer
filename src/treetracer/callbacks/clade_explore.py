@@ -280,8 +280,8 @@ def _get_tanglegram_layout(uid1, uid2):
 #  14: clade MRCA markers        (dynamic) — clade mode only
 #  15: G1 sister MRCA marker     (dynamic) — purple diamond, left (G1) tree only
 #  16: G2 sister MRCA marker     (dynamic) — green diamond, right (G2) tree only
-#  17: complement tips           (dynamic) — green, Clade complement ON
-#  18: complement connectors     (dynamic) — green, Clade complement ON
+#  17: complement tips           (dynamic) — teal, Clade complement ON
+#  18: complement connectors     (dynamic) — teal, Clade complement ON
 _TANGLEGRAM_MRCA_SUBTREE            = 2
 _TANGLEGRAM_SISTER_BRANCH_LEFT      = 3
 _TANGLEGRAM_SISTER_BRANCH_RIGHT     = 4
@@ -343,6 +343,8 @@ _TIP_SISTER_CONN_RIGHT    = "rgba(47,158,68,0.45)"
 _MRCA_MARKER              = "#1864ab"   # blue diamond & clade tip markers
 _TIP_SISTER_MARKER_LEFT   = "#862e9c"   # purple diamond marker
 _TIP_SISTER_MARKER_RIGHT  = "#2b8a3e"   # green diamond marker
+_COMPLEMENT_ACCENT        = "#0ca678"   # teal (teal.7): MRCA complement tips
+_COMPLEMENT_CONN          = "rgba(12,166,120,0.7)"
 
 # Off-white backbone for dark mode: the light-grey ``_SKELETON_DIM``
 # recedes on a white canvas, but needs to be lighter to stay legible
@@ -594,14 +596,14 @@ def _clade_sister_overlay_traces(highlight, layout, *, connect: bool) -> dict[in
 
 
 def _complement_overlay_traces(complement1, complement2, tips1, tips2) -> dict[int, dict]:
-    """Build the green marker + connector traces for complementary tips on both trees."""
+    """Build the teal marker + connector traces for complementary tips on both trees."""
     all_comp = complement1 | complement2
     return {
         _TANGLEGRAM_COMPLEMENT_TIPS: _highlight_overlay_trace(
-            tips1, all_comp, color="#2f9e44", size=8, also_tips=tips2
+            tips1, all_comp, color=_COMPLEMENT_ACCENT, size=8, also_tips=tips2
         ),
         _TANGLEGRAM_COMPLEMENT_CONN: _connector_overlay_trace(
-            tips1, tips2, all_comp, color="rgba(47,158,68,0.7)", width=1.5
+            tips1, tips2, all_comp, color=_COMPLEMENT_CONN, width=1.5
         ),
     }
 
@@ -2614,7 +2616,7 @@ def register_clade_explore_callbacks():
         prevent_initial_call=True,
     )
     def toggle_complement_highlights(checked, click_data, uid1, uid2, current_pair):
-        """Show or hide the complementary-tip green overlay without a new scatter click."""
+        """Show or hide the complementary-tip teal overlay without a new scatter click."""
         if (
             not click_data
             or click_data.get("kind") == "tip"

@@ -267,7 +267,7 @@ def _add_clade_freq_panel():
                                 ),
                                 dmc.Divider(orientation="vertical", h=16),
                                 _toolbar_switch(
-                                    "tanglegram-complement-toggle", "Clade complement", "green",
+                                    "tanglegram-complement-toggle", "Clade complement", "teal",
                                     "Highlight tips inside the MRCA that are not part of the selected clade",
                                 ),
                             ],

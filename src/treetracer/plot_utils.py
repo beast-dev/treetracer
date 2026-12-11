@@ -65,7 +65,7 @@ N_TRAILING_OVERLAYS = N_SELECTION_OVERLAYS + N_CONSENSUS_TREE_OVERLAYS
 
 _OVERLAY_STYLES = {
     "selection": {
-        "color": "red",
+        "color": "#e63946",
         "size3d": 8,
         "size2d": 12,
         "line2d_width": 1.5,

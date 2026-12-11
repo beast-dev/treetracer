@@ -924,6 +924,9 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         # Complement toggle ON/OFF on broken clade {A, B, R} uses complement-only helper cleanly.
         comp_on_ops = _patch_ops(comp_cb(True, clade_g1_only, uid1, uid2, [uid1, uid2]))
         assert len(comp_on_ops[("data", ce._TANGLEGRAM_COMPLEMENT_TIPS, "x")]) > 0
+        assert comp_on_ops[("data", ce._TANGLEGRAM_COMPLEMENT_TIPS, "marker", "color")] == ce._COMPLEMENT_ACCENT
+        assert comp_on_ops[("data", ce._TANGLEGRAM_COMPLEMENT_CONN, "line", "color")] == ce._COMPLEMENT_CONN
+        assert ce._COMPLEMENT_ACCENT != ce._TIP_SISTER_ACCENT
         comp_off_ops = _patch_ops(comp_cb(False, clade_g1_only, uid1, uid2, [uid1, uid2]))
         assert comp_off_ops[("data", ce._TANGLEGRAM_COMPLEMENT_TIPS, "x")] == []
         assert comp_off_ops[("data", ce._TANGLEGRAM_COMPLEMENT_CONN, "x")] == []

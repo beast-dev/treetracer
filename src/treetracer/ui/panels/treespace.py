@@ -142,7 +142,7 @@ def _add_treespace_panel():
                     dmc.Button(
                         html.Span("Export .trees", className="tt-analysis-action-text"),
                         id="treespace-export-trees",
-                        variant="filled", color="green", size="xs",
+                        variant="light", color="blue", size="xs",
                         disabled=True,
                         leftSection=icon("tabler:download", size=14),
                         className="tt-analysis-collapse-button",

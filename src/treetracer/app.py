@@ -60,38 +60,24 @@ def _new_window_command(
 def _launch_new_window() -> int | None:
     """Spawn a detached TreeTracer instance that survives closing this window."""
     argv, wait_for_launcher = _new_window_command()
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in _TRANSIENT_CHILD_ENV
+    spawn_kwargs: dict = {
+        "env": {k: v for k, v in os.environ.items() if k not in _TRANSIENT_CHILD_ENV},
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
     }
     try:
         if wait_for_launcher:
-            subprocess.run(
-                argv,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
+            subprocess.run(argv, check=False, **spawn_kwargs)
             return None
-        kwargs: dict = {}
         if sys.platform == "win32":
-            kwargs["creationflags"] = (
+            spawn_kwargs["creationflags"] = (
                 subprocess.CREATE_NEW_PROCESS_GROUP
                 | subprocess.DETACHED_PROCESS
             )
         else:
-            kwargs["start_new_session"] = True
-        proc = subprocess.Popen(
-            argv,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **kwargs,
-        )
+            spawn_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(argv, **spawn_kwargs)
         _detached_window_pids.add(proc.pid)
 
         def _reap(child=proc) -> None:
@@ -115,23 +101,28 @@ def _order_macos_menu(main_menu) -> None:
     """Place the custom File menu right after the app menu and bind Cmd+N."""
     if main_menu is None:
         return
-    file_item = None
-    for item in main_menu.itemArray():
-        submenu = item.submenu()
-        if item.title() == "File" or (submenu is not None and submenu.title() == "File"):
-            file_item = item
-            break
+    file_item = next(
+        (
+            item
+            for item in main_menu.itemArray()
+            if item.title() == "File"
+            or (item.submenu() is not None and item.submenu().title() == "File")
+        ),
+        None,
+    )
     if file_item is None:
         return
     if main_menu.indexOfItem_(file_item) != 1:
         main_menu.removeItem_(file_item)
         main_menu.insertItem_atIndex_(file_item, 1)
     submenu = file_item.submenu()
-    if submenu is not None:
-        for sub_item in submenu.itemArray():
-            if sub_item.title() == "New Window":
-                sub_item.setKeyEquivalent_("n")
-                break
+    new_window = (
+        next((s for s in submenu.itemArray() if s.title() == "New Window"), None)
+        if submenu is not None
+        else None
+    )
+    if new_window is not None:
+        new_window.setKeyEquivalent_("n")
 
 
 def _configure_macos_menu(window, app_menu) -> None:

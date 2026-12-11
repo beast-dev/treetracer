@@ -72,20 +72,17 @@ def _run_persistent_worker() -> int:
     # ── Connect back to the parent ─────────────────────────────────
     port_str = os.environ.get("TREETRACER_WORKER_PORT")
     auth_token = os.environ.pop("TREETRACER_WORKER_TOKEN", None)
-    if not port_str:
-        wlog("FATAL: TREETRACER_WORKER_PORT not set in env")
-        try:
-            sys.stderr.write("worker: TREETRACER_WORKER_PORT missing\n")
-        except Exception:
-            pass
-        return 1
-    if not auth_token:
-        wlog("FATAL: TREETRACER_WORKER_TOKEN not set in env")
-        try:
-            sys.stderr.write("worker: TREETRACER_WORKER_TOKEN missing\n")
-        except Exception:
-            pass
-        return 1
+    for var, val in (
+        ("TREETRACER_WORKER_PORT", port_str),
+        ("TREETRACER_WORKER_TOKEN", auth_token),
+    ):
+        if not val:
+            wlog(f"FATAL: {var} not set in env")
+            try:
+                sys.stderr.write(f"worker: {var} missing\n")
+            except Exception:
+                pass
+            return 1
     try:
         port = int(port_str)
     except ValueError:

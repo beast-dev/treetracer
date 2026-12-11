@@ -248,31 +248,38 @@ def _add_clade_freq_panel():
             ],
             gutter="md", align="stretch", mb="sm",
         ),
-        # Sticky tanglegram header + centered horizontal overlay toggles.
+        # Sticky tanglegram header + centered overlay toggles + right-aligned export.
         html.Div(
             [
                 html.Div(id="clade-freq-tanglegram-title", className="tt-tanglegram-title"),
-                dmc.Group(
+                html.Div(
                     [
-                        _toolbar_switch(
-                            "tanglegram-clade-toggle", "Connect clade", "red",
-                            "Highlight and connect tips of the selected clade across both trees",
+                        dmc.Group(
+                            [
+                                _toolbar_switch(
+                                    "tanglegram-clade-toggle", "Connect clade", "red",
+                                    "Highlight and connect tips of the selected clade across both trees",
+                                ),
+                                dmc.Divider(orientation="vertical", h=16),
+                                _toolbar_switch(
+                                    "tanglegram-sister-toggle", "Connect sisters", "grape",
+                                    "Connect immediate sister clades across both trees: shared (amber), G1-only (purple), G2-only (green) (monophyletic sides only)",
+                                ),
+                                dmc.Divider(orientation="vertical", h=16),
+                                _toolbar_switch(
+                                    "tanglegram-complement-toggle", "Clade complement", "green",
+                                    "Highlight tips inside the MRCA that are not part of the selected clade",
+                                ),
+                            ],
+                            className="tt-tanglegram-toolbar",
+                            gap="lg", align="center", justify="center", wrap="wrap",
                         ),
-                        dmc.Divider(orientation="vertical", h=16),
-                        _toolbar_switch(
-                            "tanglegram-sister-toggle", "Connect sisters", "grape",
-                            "Connect immediate sister clades across both trees: shared (amber), G1-only (purple), G2-only (green) (monophyletic sides only)",
+                        html.Div(
+                            _export_svg_button("export-clade-tanglegram-button"),
+                            className="tt-tanglegram-export",
                         ),
-                        dmc.Divider(orientation="vertical", h=16),
-                        _toolbar_switch(
-                            "tanglegram-complement-toggle", "Clade complement", "green",
-                            "Highlight tips inside the MRCA that are not part of the selected clade",
-                        ),
-                        dmc.Divider(orientation="vertical", h=16),
-                        _export_svg_button("export-clade-tanglegram-button"),
                     ],
-                    className="tt-tanglegram-toolbar",
-                    gap="lg", align="center", justify="center", wrap="wrap",
+                    className="tt-tanglegram-controls-row",
                 ),
             ],
             className="tt-tanglegram-sticky-header",

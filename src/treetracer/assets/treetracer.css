@@ -403,11 +403,25 @@
   min-height: 26px;
 }
 
+.tt-tanglegram-controls-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(auto, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
 .tt-tanglegram-toolbar {
+  grid-column: 2;
   padding: 5px 16px;
   border-radius: 999px;
   background: #f8f9fa;
   border: 1px solid var(--mantine-color-default-border);
+}
+
+.tt-tanglegram-export {
+  grid-column: 3;
+  justify-self: end;
 }
 
 .tt-tanglegram-toolbar .mantine-Switch-root[data-disabled] .mantine-Switch-label,

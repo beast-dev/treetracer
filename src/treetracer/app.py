@@ -1,11 +1,254 @@
 import dash_mantine_components as dmc
 from dash import Dash
+from flask import abort, redirect, request
 from .ui import add_header, add_navbar, add_main_body, add_footer
 from .callbacks import register_callbacks
 from . import peartree_view
-import sys
+import hmac
 import logging
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
 import threading
+from urllib.parse import urlencode
+from werkzeug.serving import make_server
+
+_detached_window_pids: set[int] = set()
+_TRANSIENT_CHILD_ENV = (
+    "TREETRACER_WORKER_MODE",
+    "TREETRACER_WORKER_PORT",
+    "TREETRACER_WORKER_TOKEN",
+    "_TREETRACER_PORT",
+    "_TREETRACER_AUTH_TOKEN",
+    "WERKZEUG_RUN_MAIN",
+    "WERKZEUG_SERVER_FD",
+)
+
+
+def _new_window_command(
+    executable: str | None = None,
+    platform: str | None = None,
+) -> tuple[list[str], bool]:
+    """Return ``(argv, wait_for_launcher)`` to spawn an independent instance."""
+    exe_str = executable or sys.executable
+    plat = platform or sys.platform
+    exe_path = Path(exe_str)
+
+    if plat == "darwin":
+        bundle_exe = exe_path.resolve()
+        if (
+            bundle_exe.parent.name == "MacOS"
+            and bundle_exe.parent.parent.name == "Contents"
+            and bundle_exe.parent.parent.parent.suffix == ".app"
+        ):
+            # Launch via LaunchServices so the new instance is owned by launchd
+            # (PID 1) and gets normal macOS activation / Dock behaviour.
+            return (
+                ["/usr/bin/open", "-n", str(bundle_exe.parent.parent.parent)],
+                True,
+            )
+
+    if exe_path.name in ("TreeTracer", "TreeTracer.exe"):
+        return [exe_str], False
+    # Keep sys.executable unresolved so virtualenv symlinks stay on sys.prefix.
+    return [exe_str, "-m", "treetracer"], False
+
+
+def _launch_new_window() -> int | None:
+    """Spawn a detached TreeTracer instance that survives closing this window."""
+    argv, wait_for_launcher = _new_window_command()
+    spawn_kwargs: dict = {
+        "env": {k: v for k, v in os.environ.items() if k not in _TRANSIENT_CHILD_ENV},
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    try:
+        if wait_for_launcher:
+            subprocess.run(argv, check=False, **spawn_kwargs)
+            return None
+        if sys.platform == "win32":
+            spawn_kwargs["creationflags"] = (
+                subprocess.CREATE_NEW_PROCESS_GROUP
+                | subprocess.DETACHED_PROCESS
+            )
+        else:
+            spawn_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(argv, **spawn_kwargs)
+        _detached_window_pids.add(proc.pid)
+
+        def _reap(child=proc) -> None:
+            try:
+                child.wait()
+            finally:
+                _detached_window_pids.discard(child.pid)
+
+        threading.Thread(
+            target=_reap,
+            name="treetracer-window-reaper",
+            daemon=True,
+        ).start()
+        return proc.pid
+    except Exception as exc:
+        print(f"Failed to open new TreeTracer window: {exc}", file=sys.stderr)
+        return None
+
+
+def _order_macos_menu(main_menu) -> None:
+    """Place the custom File menu right after the app menu and bind Cmd+N."""
+    if main_menu is None:
+        return
+    file_item = next(
+        (
+            item
+            for item in main_menu.itemArray()
+            if item.title() == "File"
+            or (item.submenu() is not None and item.submenu().title() == "File")
+        ),
+        None,
+    )
+    if file_item is None:
+        return
+    if main_menu.indexOfItem_(file_item) != 1:
+        main_menu.removeItem_(file_item)
+        main_menu.insertItem_atIndex_(file_item, 1)
+    submenu = file_item.submenu()
+    new_window = (
+        next((s for s in submenu.itemArray() if s.title() == "New Window"), None)
+        if submenu is not None
+        else None
+    )
+    if new_window is not None:
+        new_window.setKeyEquivalent_("n")
+
+
+def _configure_macos_menu(window, app_menu) -> None:
+    """Schedule macOS menu reordering on the Cocoa main thread after boot."""
+    if not window.events.shown.wait(30):
+        return
+    try:
+        import AppKit
+        from PyObjCTools import AppHelper
+        from webview.platforms.cocoa import BrowserView
+    except Exception:
+        return
+
+    def _apply():
+        if BrowserView.current_menu is None:
+            BrowserView.current_menu = app_menu
+        _order_macos_menu(AppKit.NSApp.mainMenu())
+
+    AppHelper.callAfter(_apply)
+
+
+def _terminate_owned_children() -> None:
+    """Kill worker/helper children without touching detached sibling windows."""
+    import psutil
+
+    try:
+        parent = psutil.Process(os.getpid())
+        for child in parent.children(recursive=False):
+            if child.pid in _detached_window_pids:
+                continue
+            try:
+                descendants = child.children(recursive=True)
+            except psutil.NoSuchProcess:
+                descendants = []
+            for proc in (*descendants, child):
+                try:
+                    proc.kill()
+                except psutil.NoSuchProcess:
+                    pass
+    except Exception:
+        pass
+
+
+def _hard_exit(*_) -> None:
+    """Wipe session tmpdir, kill owned children, and exit past atexit hooks."""
+    try:
+        from . import state
+        state._cleanup_tmpdir()
+    except Exception:
+        pass
+    _terminate_owned_children()
+    os._exit(0)
+
+
+def _pick_browser_port(preferred: int = 8050) -> int:
+    """Return *preferred* if free on loopback, else an OS-assigned free port."""
+    for candidate in (preferred, 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", candidate))
+            except OSError:
+                continue
+            return int(probe.getsockname()[1])
+    raise RuntimeError("unable to bind any local loopback port")
+
+
+def install_http_security(server, *, port: int, token: str) -> None:
+    """Enforce loopback Host/Origin checks and per-launch token auth on *server*.
+
+    Uses a port-scoped ``HttpOnly; SameSite=Lax`` cookie so multiple concurrent
+    TreeTracer windows on ``127.0.0.1`` never overwrite each other's session.
+    """
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+    cookie_name = f"_treetracer_session_{port}"
+
+    @server.before_request
+    def _enforce_local_security():
+        if (request.host or "").lower() not in allowed_hosts:
+            abort(403)
+
+        origin = request.headers.get("Origin")
+        if origin is not None and origin.lower() not in allowed_origins:
+            abort(403)
+
+        if request.headers.get("Sec-Fetch-Site") == "cross-site":
+            abort(403)
+
+        if (
+            hmac.compare_digest(request.cookies.get(cookie_name, ""), token)
+            and "token" not in request.args
+        ):
+            return None
+
+        if request.method in ("GET", "HEAD") and hmac.compare_digest(
+            request.args.get("token", ""), token
+        ):
+            clean_path = "/" + request.path.lstrip("/\\")
+            remaining = [
+                (k, v)
+                for k, v in request.args.items(multi=True)
+                if k != "token"
+            ]
+            target = (
+                f"{clean_path}?{urlencode(remaining)}"
+                if remaining
+                else clean_path
+            )
+            resp = redirect(target, code=302)
+            resp.set_cookie(
+                cookie_name,
+                token,
+                httponly=True,
+                samesite="Lax",
+                path="/",
+            )
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        abort(403)
+
+    @server.after_request
+    def _set_security_headers(response):
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
 
 
 def create_dash_app():
@@ -71,7 +314,6 @@ def main():
         from . import NUM_THREADS
         from .logger import add_log
         from .callbacks import persistent_worker
-        import os
         cpu_total = os.cpu_count() or 0
         add_log(
             f"Compute threads capped at {NUM_THREADS} of {cpu_total} cores. "
@@ -95,8 +337,21 @@ def main():
 
         if browser_mode:
             import webbrowser
-            threading.Timer(1.0, lambda: webbrowser.open_new("http://127.0.0.1:8050/")).start()
-            app.run(debug=True, host="127.0.0.1", port=8050)
+            if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+                port = int(os.environ["_TREETRACER_PORT"])
+                auth_token = os.environ.pop("_TREETRACER_AUTH_TOKEN")
+            else:
+                port = _pick_browser_port(8050)
+                auth_token = secrets.token_urlsafe(32)
+                os.environ["_TREETRACER_PORT"] = str(port)
+                os.environ["_TREETRACER_AUTH_TOKEN"] = auth_token
+            install_http_security(app.server, port=port, token=auth_token)
+            peartree_view.peartree_api.set_server_connection(port, auth_token)
+            if os.environ.get("WERKZEUG_RUN_MAIN") != "true":
+                url = f"http://127.0.0.1:{port}/?token={auth_token}"
+                print(f"TreeTracer browser URL: {url}", flush=True)
+                threading.Timer(1.0, lambda: webbrowser.open_new(url)).start()
+            app.run(debug=True, host="127.0.0.1", port=port)
         else:
             import webview
 
@@ -118,71 +373,28 @@ def main():
             # Suppress Flask's per-request logging
             logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
+            auth_token = secrets.token_urlsafe(32)
+            # Bind atomically on port 0 so concurrent instances never collide
+            # and no local process can race the port before Flask binds.
+            httpd = make_server("127.0.0.1", 0, app.server, threaded=True)
+            port = httpd.server_port
+            install_http_security(app.server, port=port, token=auth_token)
+            peartree_view.peartree_api.set_server_connection(port, auth_token)
+
             server_thread = threading.Thread(
-                target=lambda: app.run(host="127.0.0.1", port=8050, debug=False),
+                target=httpd.serve_forever,
+                name="treetracer-http-server",
                 daemon=True,
             )
             server_thread.start()
 
-            # Wait for server to be ready
-            import time
-            import urllib.request
-            for _ in range(30):
-                try:
-                    urllib.request.urlopen("http://127.0.0.1:8050/", timeout=1)
-                    break
-                except Exception:
-                    time.sleep(0.5)
-
-            def _kill_process_tree():
-                """Kill all child processes (subprocess workers, resource trackers) then exit.
-
-                ``os._exit(0)`` below is a HARD exit that bypasses every
-                Python finalizer — including ``atexit`` handlers. Anything
-                that needs cleanup on close (the tmp distmat directory, in
-                particular) must be torn down explicitly here.
-                """
-                import os
-                import psutil
-                # Wipe the on-disk distmat tmpdir before the hard exit;
-                # the atexit handler registered in state._ensure_tmpdir
-                # would otherwise never run.
-                try:
-                    from . import state
-                    state._cleanup_tmpdir()
-                except Exception:
-                    pass
-                try:
-                    parent = psutil.Process(os.getpid())
-                    for child in parent.children(recursive=True):
-                        try:
-                            child.kill()
-                        except psutil.NoSuchProcess:
-                            pass
-                except Exception:
-                    pass
-                os._exit(0)
-
-            def _on_closed():
-                _kill_process_tree()
-
-            # Catch SIGTERM / SIGINT so the tmpdir is wiped on:
-            #   * macOS "Force Quit" from the dock (sends SIGTERM)
-            #   * Ctrl-C in dev mode (sends SIGINT)
-            # The window-close event already routes through _on_closed
-            # → _kill_process_tree above, but those signal paths bypass
-            # pywebview's closed-event entirely. Without explicit
-            # handlers they'd hard-exit and leak the tmpdir again.
+            # Catch SIGTERM / SIGINT (macOS Force Quit, Ctrl-C) so the tmpdir
+            # is wiped even when pywebview's closed event is bypassed.
             import signal
-            def _on_signal(signum, _frame):
-                _kill_process_tree()
             try:
-                signal.signal(signal.SIGTERM, _on_signal)
-                signal.signal(signal.SIGINT, _on_signal)
+                signal.signal(signal.SIGTERM, _hard_exit)
+                signal.signal(signal.SIGINT, _hard_exit)
             except (ValueError, AttributeError):
-                # signal.signal only works on the main thread; on some
-                # platforms SIGTERM may not be supported. In either
-                # case fall back to the existing _on_closed path.
                 pass
 
             # Expose the peartree JS API on this window so the View-consensus-tree
@@ -190,7 +402,7 @@ def main():
             # ``window.pywebview.api.open_peartree(uid, name)`` instead of
             # bouncing out to the system browser.
             window = webview.create_window(
-                "TreeTracer", "http://127.0.0.1:8050/",
+                "TreeTracer", f"http://127.0.0.1:{port}/?token={auth_token}",
                 width=1600, height=900,
                 # Floor the window size so the user can't shrink it to
                 # the point the navbar + plots get squeezed/distorted.
@@ -204,35 +416,22 @@ def main():
             # it when a peartree sibling window closes (Cocoa otherwise
             # leaves the app with no key window).
             peartree_view.peartree_api.set_main_window(window)
-            window.events.closed += _on_closed
-            webview.start()
+            window.events.closed += _hard_exit
+            from webview.menu import Menu, MenuAction
+            app_menu = [
+                Menu("File", [MenuAction("New Window", _launch_new_window)]),
+            ]
+            if sys.platform == "darwin":
+                webview.start(_configure_macos_menu, (window, app_menu), menu=app_menu)
+            else:
+                webview.start(menu=app_menu)
 
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
         import traceback
         traceback.print_exc(file=sys.stderr)
 
-    # Fallback (reached when the try block above falls through, e.g.
-    # an unexpected exception during pywebview startup). Same tmpdir
-    # cleanup rationale as ``_kill_process_tree`` — ``os._exit`` skips
-    # atexit handlers.
-    import os
-    import psutil
-    try:
-        from . import state
-        state._cleanup_tmpdir()
-    except Exception:
-        pass
-    try:
-        parent = psutil.Process(os.getpid())
-        for child in parent.children(recursive=True):
-            try:
-                child.kill()
-            except psutil.NoSuchProcess:
-                pass
-    except Exception:
-        pass
-    os._exit(0)
+    _hard_exit()
 
 
 if __name__ == "__main__":

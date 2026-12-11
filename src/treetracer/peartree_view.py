@@ -231,11 +231,18 @@ class PeartreeJSApi:
         # ``closed`` handler in ``open_peartree``). Set from app.py
         # after the main window is created.
         self._main_window = None
+        self._port = 8050
+        self._auth_token = None
 
     def set_main_window(self, window):
         """Tell the API which pywebview window is the TreeTracer main
         window. Called once from app.py."""
         self._main_window = window
+
+    def set_server_connection(self, port: int, auth_token: str | None = None):
+        """Record the bound localhost port and session token for sibling windows."""
+        self._port = int(port)
+        self._auth_token = auth_token
 
     def open_peartree(self, uid, name="", theme="light"):
         """Open a sibling pywebview window for ``/peartree/<uid>``.
@@ -266,7 +273,9 @@ class PeartreeJSApi:
             params.append("name=" + quote(name))
         if theme:
             params.append("theme=" + quote(theme))
-        url = f"http://127.0.0.1:8050/peartree/{uid}"
+        if self._auth_token:
+            params.append("token=" + quote(self._auth_token, safe=""))
+        url = f"http://127.0.0.1:{self._port}/peartree/{quote(str(uid), safe='')}"
         if params:
             url += "?" + "&".join(params)
         win = webview.create_window(title, url, width=1200, height=800,

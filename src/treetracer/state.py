@@ -8,6 +8,7 @@ Only lightweight metadata (tree names) goes through dcc.Store / JSON.
 import atexit
 import glob
 import os
+from pathlib import Path
 import re
 import secrets
 import shutil
@@ -95,6 +96,18 @@ def _cleanup_tmpdir():
     if _tmpdir and os.path.isdir(_tmpdir):
         shutil.rmtree(_tmpdir, ignore_errors=True)
         _tmpdir = None
+
+
+def is_session_tmp_path(path) -> bool:
+    """Return True iff *path* resolves strictly inside this session's tmpdir."""
+    if not path or not _tmpdir:
+        return False
+    try:
+        root = Path(_tmpdir).resolve(strict=True)
+        candidate = Path(path).resolve(strict=False)
+    except (OSError, TypeError, ValueError):
+        return False
+    return candidate != root and candidate.is_relative_to(root)
 
 
 def next_distmat_name():

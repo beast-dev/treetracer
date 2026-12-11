@@ -77,6 +77,7 @@ from __future__ import annotations
 import collections
 import math
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -97,6 +98,7 @@ from ..worker_protocol import (
     WorkerProtocolError,
     receive_message,
     send_message,
+    verify_auth_token,
 )
 
 
@@ -348,16 +350,19 @@ def _spawn_worker() -> subprocess.Popen:
     global _stderr_drainer, _worker_sock
 
     # ── Open a localhost listener for the worker to connect back to.
-    # Port 0 lets the OS pick a free port. listen(1) — single worker.
+    # Port 0 lets the OS pick a free port. Backlog > 1 prevents a stray
+    # local connection from dropping our own worker's SYN during handshake.
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
-    listener.listen(1)
+    listener.listen(4)
     port = listener.getsockname()[1]
     _wlog(f"[parent] _spawn_worker: listening on 127.0.0.1:{port}")
 
+    auth_token = secrets.token_hex(32)
     env = os.environ.copy()
     env["TREETRACER_WORKER_MODE"] = "persistent"
     env["TREETRACER_WORKER_PORT"] = str(port)
+    env["TREETRACER_WORKER_TOKEN"] = auth_token
     env["TREETRACER_WORKER_HEARTBEAT_INTERVAL_S"] = str(
         _heartbeat_interval_s()
     )
@@ -389,20 +394,27 @@ def _spawn_worker() -> subprocess.Popen:
     deadline = time.monotonic() + _RENDEZVOUS_TIMEOUT_S
     try:
         while True:
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    "persistent worker exited before connecting "
+                    f"(exit {proc.returncode})"
+                )
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "persistent worker did not connect within "
+                    f"{_RENDEZVOUS_TIMEOUT_S:.0f}s"
+                )
             try:
                 sock, addr = listener.accept()
-                break
             except socket.timeout:
-                if proc.poll() is not None:
-                    raise RuntimeError(
-                        "persistent worker exited before connecting "
-                        f"(exit {proc.returncode})"
-                    )
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(
-                        "persistent worker did not connect within "
-                        f"{_RENDEZVOUS_TIMEOUT_S:.0f}s"
-                    )
+                continue
+            remaining = max(0.1, deadline - time.monotonic())
+            sock.settimeout(min(2.0, remaining))
+            if not verify_auth_token(sock, auth_token):
+                _wlog(f"[parent] rejected unauthenticated worker connection from {addr}")
+                sock.close()
+                continue
+            break
     except Exception as exc:
         try:
             if proc.poll() is None:

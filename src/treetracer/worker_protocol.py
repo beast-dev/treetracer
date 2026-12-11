@@ -12,6 +12,7 @@ unbounded buffer if a connection is corrupt.
 
 from __future__ import annotations
 
+import hmac
 import pickle
 import socket
 import struct
@@ -79,6 +80,21 @@ def receive_message(sock: socket.socket) -> dict[str, Any]:
             f"worker frame must contain a mapping, got {type(message).__name__}"
         )
     return dict(message)
+
+
+def send_auth_token(sock: socket.socket, token: str) -> None:
+    """Send the raw ASCII rendezvous token before any pickled frame."""
+    sock.sendall(token.encode("ascii"))
+
+
+def verify_auth_token(sock: socket.socket, expected_token: str) -> bool:
+    """Read and constant-time verify the rendezvous token before unpickling."""
+    expected = expected_token.encode("ascii")
+    try:
+        received = _recv_exactly(sock, len(expected), field="auth token")
+    except (OSError, WorkerConnectionClosed, WorkerProtocolError):
+        return False
+    return hmac.compare_digest(received, expected)
 
 
 def _recv_exactly(sock: socket.socket, size: int, *, field: str) -> bytes:

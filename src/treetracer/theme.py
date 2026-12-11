@@ -12,10 +12,26 @@ Usage in callbacks:
     fig = build_some_figure()
 """
 
+import plotly.graph_objects as go
 import plotly.io as pio
 
+# Transparent canvas so dark Plotly figures blend with Mantine cards instead
+# of cutting out plotly_dark's near-black #111111 rectangle; 3D scene walls
+# keep Mantine dark.8 (#1a1b1e) for subtle depth.
+pio.templates["treetracer_dark"] = go.layout.Template(
+    layout=dict(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        scene=dict(
+            xaxis=dict(backgroundcolor="#1a1b1e"),
+            yaxis=dict(backgroundcolor="#1a1b1e"),
+            zaxis=dict(backgroundcolor="#1a1b1e"),
+        ),
+    )
+)
+
 LIGHT_TEMPLATE = "simple_white"
-DARK_TEMPLATE = "plotly_dark"
+DARK_TEMPLATE = "plotly_dark+treetracer_dark"
 
 _current = LIGHT_TEMPLATE
 

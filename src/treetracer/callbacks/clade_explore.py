@@ -769,8 +769,8 @@ def _tanglegram_placeholder_fig():
             "height": 200,
             "xaxis": {"visible": False},
             "yaxis": {"visible": False},
-            "plot_bgcolor": "white",
-            "paper_bgcolor": "white",
+            "plot_bgcolor": "rgba(0,0,0,0)",
+            "paper_bgcolor": "rgba(0,0,0,0)",
             "margin": {"l": 0, "r": 0, "t": 0, "b": 0},
             "annotations": [{
                 "text": "Select two consensus trees and click "

@@ -436,6 +436,17 @@ def test_within_run_trace_count_invariant():
 def test_theme_get_template_returns_valid_template():
     """The theme module is read every figure build; a non-string here
     would break Plotly's ``template=`` kwarg."""
-    from treetracer.theme import get_template
+    import plotly.graph_objects as go
+    from treetracer.callbacks.clade_explore import _tanglegram_placeholder_fig
+    from treetracer.theme import DARK_TEMPLATE, get_template
+
     t = get_template()
     assert isinstance(t, str) and t, t
+
+    dark_layout = go.Figure(layout=dict(template=DARK_TEMPLATE)).to_dict()["layout"]["template"]["layout"]
+    assert dark_layout["paper_bgcolor"] == "rgba(0,0,0,0)"
+    assert dark_layout["plot_bgcolor"] == "rgba(0,0,0,0)"
+
+    ph = _tanglegram_placeholder_fig()["layout"]
+    assert ph["paper_bgcolor"] == "rgba(0,0,0,0)"
+    assert ph["plot_bgcolor"] == "rgba(0,0,0,0)"

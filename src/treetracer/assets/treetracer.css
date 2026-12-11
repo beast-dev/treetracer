@@ -224,7 +224,7 @@
   border-color: #5c5f66;
 }
 [data-mantine-color-scheme="dark"] .rc-slider-track {
-  background-color: #748ffc;
+  background-color: var(--mantine-color-blue-filled, #228be6);
 }
 
 /* Tip Instability Table (Compare Consensus side-by-side workspace). */

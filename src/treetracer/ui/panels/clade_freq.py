@@ -257,7 +257,7 @@ def _add_clade_freq_panel():
                         dmc.Group(
                             [
                                 _toolbar_switch(
-                                    "tanglegram-clade-toggle", "Connect clade", "red",
+                                    "tanglegram-clade-toggle", "Connect clade", "blue",
                                     "Highlight and connect tips of the selected clade across both trees",
                                 ),
                                 dmc.Divider(orientation="vertical", h=16),

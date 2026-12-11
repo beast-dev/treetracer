@@ -15,9 +15,9 @@ from ...icons import icon
 def _range_slider_wrap(wrap_id, title, *, hidden=False, **slider_kwargs):
     return html.Div(
         dmc.Stack([
-            dmc.Text(title, size="sm", fw=500),
+            dmc.Text(title, size="xs", fw=500),
             dmc.RangeSlider(
-                w=260, size="md", styles={"markLabel": {"fontSize": "12px"}},
+                w=260, size="xs", styles={"markLabel": {"fontSize": "11px"}},
                 **slider_kwargs,
             ),
         ], gap=6),
@@ -84,7 +84,7 @@ def _add_clade_freq_panel():
                                 ],
                                 value="clade_size",
                                 allowDeselect=False,
-                                size="sm",
+                                size="xs",
                                 w=185,
                             ),
                         ),
@@ -120,7 +120,7 @@ def _add_clade_freq_panel():
                     id="clade-freq-exclusive-only",
                     label="Show only clades present in a single consensus tree",
                     checked=False,
-                    size="sm",
+                    size="xs",
                 ),
             ],
             justify="space-between", align="center", w="100%", mt=4, mb=0,
@@ -132,38 +132,41 @@ def _add_clade_freq_panel():
         dmc.Grid(
             [
                 dmc.GridCol(
-                    [
-                        dmc.Group(
-                            [
-                                dmc.Text("Clade Frequencies", fw=600, size="sm"),
-                                _export_svg_button("export-clade-scatter-button"),
-                            ],
-                            justify="space-between",
-                            align="center",
-                            mb=4,
-                        ),
-                        dmc.Group(
-                            [
-                                dmc.Text(
-                                    "", id="clade-freq-tip-filter-banner-text",
-                                    className="tt-tip-filter-banner-text", size="xs", fw=600,
-                                ),
-                                dmc.ActionIcon(
-                                    "×", id="clade-freq-tip-banner-dismiss",
-                                    size="xs", variant="subtle", color="red",
-                                    **{"aria-label": "Clear selected tip"},
-                                ),
-                            ],
-                            id="clade-freq-tip-filter-banner",
-                            className="tt-tip-filter-banner",
-                            gap=6, align="center", wrap="nowrap", style={"display": "none"},
-                        ),
-                        dcc.Loading(
-                            html.Div(id="clade-freq-plot"),
-                            type="circle",
-                            parent_style={"minHeight": "450px"},
-                        ),
-                    ],
+                    dmc.Paper(
+                        [
+                            dmc.Group(
+                                [
+                                    dmc.Text("Clade Frequencies", fw=600, size="sm"),
+                                    _export_svg_button("export-clade-scatter-button"),
+                                ],
+                                justify="space-between",
+                                align="center",
+                                mb=4,
+                            ),
+                            dmc.Group(
+                                [
+                                    dmc.Text(
+                                        "", id="clade-freq-tip-filter-banner-text",
+                                        className="tt-tip-filter-banner-text", size="xs", fw=600,
+                                    ),
+                                    dmc.ActionIcon(
+                                        "×", id="clade-freq-tip-banner-dismiss",
+                                        size="xs", variant="subtle", color="red",
+                                        **{"aria-label": "Clear selected tip"},
+                                    ),
+                                ],
+                                id="clade-freq-tip-filter-banner",
+                                className="tt-tip-filter-banner",
+                                gap=6, align="center", wrap="nowrap", style={"display": "none"},
+                            ),
+                            dcc.Loading(
+                                html.Div(id="clade-freq-plot"),
+                                type="circle",
+                                parent_style={"minHeight": "450px"},
+                            ),
+                        ],
+                        withBorder=True, radius="sm", p="sm", h="100%",
+                    ),
                     span={"base": 12, "lg": 6},
                 ),
                 dmc.GridCol(

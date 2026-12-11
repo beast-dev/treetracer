@@ -295,6 +295,7 @@ def test_range_sliders_layout_and_dynamic_size_bounds():
     clade_toggle = by_id["tanglegram-clade-toggle"]
     assert isinstance(clade_toggle, dmc.Switch)
     assert clade_toggle.label == "Connect clade"
+    assert clade_toggle.color == "blue"
     assert clade_toggle.checked is False
     for btn_id in ("export-clade-scatter-button", "export-clade-tanglegram-button"):
         btn = by_id[btn_id]
@@ -775,7 +776,9 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
             == 0
         )
         assert list(fig.data[ce._TANGLEGRAM_HIGHLIGHT_LEFT].text) == list(fig.data[ce._TANGLEGRAM_HIGHLIGHT_RIGHT].text) == ["R"]
-        assert len(fig.data[ce._TANGLEGRAM_CONNECTORS].x) == 3 and len(fig.data[ce._TANGLEGRAM_MRCA_SUBTREE].x) == 0
+        assert len(fig.data[ce._TANGLEGRAM_CONNECTORS].x) == 3
+        assert len(fig.data[ce._TANGLEGRAM_MRCA_SUBTREE].x) == 6
+        assert fig.data[ce._TANGLEGRAM_MRCA_SUBTREE].line.color == ce._ROGUE_TIP_ACCENT
         assert len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].x) > 0 and len(fig.data[ce._TANGLEGRAM_SISTER_BRANCH_RIGHT].x) > 0
         assert fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].line.color == ce._TIP_SISTER_ACCENT_LEFT
         assert fig.data[ce._TANGLEGRAM_SISTER_BRANCH_LEFT].line.color != ce._MRCA_ACCENT
@@ -859,15 +862,18 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         clade_ops = _patch_ops(patch_clade)
         assert all(clade_ops[("data", idx, "x")] == [] for idx in ce._TANGLEGRAM_SISTER_INDICES)
         assert len(clade_ops[("data", ce._TANGLEGRAM_MRCA_SUBTREE, "x")]) > 0
+        assert clade_ops[("data", ce._TANGLEGRAM_MRCA_SUBTREE, "line", "color")] == ce._MRCA_ACCENT
         assert clade_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")] == []
         assert clade_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_RIGHT, "x")] == []
         assert clade_ops[("data", ce._TANGLEGRAM_CONNECTORS, "x")] == []
 
-        # Connect clade ON/OFF toggles red tip circles and connectors in place and persists across clade clicks.
+        # Connect clade ON/OFF toggles blue tip circles and translucent blue connectors in place and persists across clade clicks.
         cc_on_ops = _patch_ops(clade_conn_cb(True, clade_both, uid1, uid2, [uid1, uid2]))
         assert len(cc_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")]) == 2
         assert len(cc_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_RIGHT, "x")]) == 2
         assert len(cc_on_ops[("data", ce._TANGLEGRAM_CONNECTORS, "x")]) == 6
+        assert cc_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "marker", "color")] == ce._MRCA_MARKER
+        assert cc_on_ops[("data", ce._TANGLEGRAM_CONNECTORS, "line", "color")] == ce._MRCA_CONN
         cc_off_ops = _patch_ops(clade_conn_cb(False, clade_both, uid1, uid2, [uid1, uid2]))
         assert cc_off_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")] == []
         assert cc_off_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_RIGHT, "x")] == []
@@ -877,6 +883,15 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         assert len(clade_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "x")]) == 2
         assert len(clade_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_RIGHT, "x")]) == 2
         assert len(clade_on_ops[("data", ce._TANGLEGRAM_CONNECTORS, "x")]) == 6
+        assert clade_on_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "marker", "color")] == ce._MRCA_MARKER
+        assert clade_on_ops[("data", ce._TANGLEGRAM_CONNECTORS, "line", "color")] == ce._MRCA_CONN
+        # Switching back to rogue-tip mode on the same pair restores red branch/tip/connector colours.
+        patch_tip_again, _, _, _, _ = draw_cb(tip_click, uid1, uid2, 1, [uid1, uid2], False, False, True)
+        tip_again_ops = _patch_ops(patch_tip_again)
+        assert len(tip_again_ops[("data", ce._TANGLEGRAM_MRCA_SUBTREE, "x")]) == 6
+        assert tip_again_ops[("data", ce._TANGLEGRAM_MRCA_SUBTREE, "line", "color")] == ce._ROGUE_TIP_ACCENT
+        assert tip_again_ops[("data", ce._TANGLEGRAM_HIGHLIGHT_LEFT, "marker", "color")] == ce._ROGUE_TIP_ACCENT
+        assert tip_again_ops[("data", ce._TANGLEGRAM_CONNECTORS, "line", "color")] == ce._ROGUE_TIP_CONN
 
         # Connect sisters ON for {A, B}: colors G1 sister (R, left only) & G2 sister (C, right only) branches + origin MRCAs + connectors.
         cs_ops = _patch_ops(sister_cb(True, clade_both, uid1, uid2, [uid1, uid2]))
@@ -909,6 +924,9 @@ def test_tip_mode_tanglegram_consensus_sisters_complement_and_clear():
         # Complement toggle ON/OFF on broken clade {A, B, R} uses complement-only helper cleanly.
         comp_on_ops = _patch_ops(comp_cb(True, clade_g1_only, uid1, uid2, [uid1, uid2]))
         assert len(comp_on_ops[("data", ce._TANGLEGRAM_COMPLEMENT_TIPS, "x")]) > 0
+        assert comp_on_ops[("data", ce._TANGLEGRAM_COMPLEMENT_TIPS, "marker", "color")] == ce._COMPLEMENT_ACCENT
+        assert comp_on_ops[("data", ce._TANGLEGRAM_COMPLEMENT_CONN, "line", "color")] == ce._COMPLEMENT_CONN
+        assert ce._COMPLEMENT_ACCENT != ce._TIP_SISTER_ACCENT
         comp_off_ops = _patch_ops(comp_cb(False, clade_g1_only, uid1, uid2, [uid1, uid2]))
         assert comp_off_ops[("data", ce._TANGLEGRAM_COMPLEMENT_TIPS, "x")] == []
         assert comp_off_ops[("data", ce._TANGLEGRAM_COMPLEMENT_CONN, "x")] == []

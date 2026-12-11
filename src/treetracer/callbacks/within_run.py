@@ -194,7 +194,7 @@ def _selection_overlay_trace(xs, ys, customdata):
         marker=dict(
             size=12,
             color="rgba(0,0,0,0)",
-            line=dict(color="red", width=1.5),
+            line=dict(color="#e63946", width=1.5),
         ),
         customdata=customdata,
         hovertemplate="Tree #%{customdata[0]}: %{customdata[1]}<extra>selected</extra>",
@@ -510,7 +510,7 @@ def register_within_run_callbacks():
             [],
             [1, n],
             True,
-            icon("tabler:player-play-filled", size=18),
+            icon("tabler:player-play-filled", size=16),
         )
 
     # ------ slider plumbing ------
@@ -572,12 +572,12 @@ def register_within_run_callbacks():
             w = int(window_size) if window_size else 100
             return (
                 False,
-                icon("tabler:player-pause-filled", size=18),
+                icon("tabler:player-pause-filled", size=16),
                 [slider_min, min(slider_min + w, slider_max)],
             )
         return (
             True,
-            icon("tabler:player-play-filled", size=18),
+            icon("tabler:player-play-filled", size=16),
             no_update,
         )
 
@@ -603,7 +603,7 @@ def register_within_run_callbacks():
             return (
                 [slider_min, min(slider_min + w, slider_max)],
                 True,
-                icon("tabler:player-play-filled", size=18),
+                icon("tabler:player-play-filled", size=16),
             )
         if new_end > slider_max:
             new_end = slider_max

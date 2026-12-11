@@ -265,7 +265,7 @@ def _get_tanglegram_layout(uid1, uid2):
 #
 #   0: left branches             (static, dimmed)
 #   1: right branches            (static, dimmed)
-#   2: clade MRCA branches       (dynamic) — blue, clade mode only
+#   2: focus branches            (dynamic) — blue clade MRCA subtree / red rogue-tip stem
 #   3: G1 sister branches        (dynamic) — purple, left (G1) tree only
 #   4: G2 sister branches        (dynamic) — green, right (G2) tree only
 #   5: shared sister connectors  (dynamic) — amber low-alpha, Connect sisters ON
@@ -274,14 +274,14 @@ def _get_tanglegram_layout(uid1, uid2):
 #   8: shared sister tips        (dynamic) — amber, Connect sisters ON
 #   9: G1-only sister tips       (dynamic) — purple, Connect sisters ON
 #  10: G2-only sister tips       (dynamic) — green, Connect sisters ON
-#  11: left red highlight        (dynamic) — Connect clade ON (or tip mode)
-#  12: right red highlight       (dynamic) — Connect clade ON (or tip mode)
-#  13: red connectors            (dynamic) — Connect clade ON (or tip mode)
+#  11: left highlight tips       (dynamic) — blue (clade) / red (selected tip)
+#  12: right highlight tips      (dynamic) — blue (clade) / red (selected tip)
+#  13: highlight connectors      (dynamic) — blue (clade) / red (selected tip)
 #  14: clade MRCA markers        (dynamic) — clade mode only
 #  15: G1 sister MRCA marker     (dynamic) — purple diamond, left (G1) tree only
 #  16: G2 sister MRCA marker     (dynamic) — green diamond, right (G2) tree only
-#  17: complement tips           (dynamic) — green, Clade complement ON
-#  18: complement connectors     (dynamic) — green, Clade complement ON
+#  17: complement tips           (dynamic) — teal, Clade complement ON
+#  18: complement connectors     (dynamic) — teal, Clade complement ON
 _TANGLEGRAM_MRCA_SUBTREE            = 2
 _TANGLEGRAM_SISTER_BRANCH_LEFT      = 3
 _TANGLEGRAM_SISTER_BRANCH_RIGHT     = 4
@@ -331,15 +331,20 @@ _TANGLEGRAM_DYNAMIC_INDICES = (
 # Colours for the MRCA and tip-sister emphasis overlays (Mantine / Open Color).
 _SKELETON_DIM             = "#c8c8c8"   # branches outside the highlighted subtree
 _MRCA_ACCENT              = "#1c7ed6"   # blue (blue.7): selected clade MRCA subtree
+_MRCA_CONN                = "rgba(28,126,214,0.35)"
+_ROGUE_TIP_ACCENT         = "#e63946"   # red: selected unstable taxon branch & tips
+_ROGUE_TIP_CONN           = "rgba(230,57,70,0.7)"
 _TIP_SISTER_ACCENT_SHARED = "#f08c00"   # amber (yellow.8): taxa shared by both sisters
 _TIP_SISTER_ACCENT_LEFT   = "#ae3ec9"   # purple (grape.7): G1 consensus sister
 _TIP_SISTER_ACCENT        = "#2f9e44"   # green (green.8): G2 consensus sister
 _TIP_SISTER_CONN_SHARED   = "rgba(240,140,0,0.30)"
 _TIP_SISTER_CONN_LEFT     = "rgba(174,62,201,0.45)"
 _TIP_SISTER_CONN_RIGHT    = "rgba(47,158,68,0.45)"
-_MRCA_MARKER              = "#1864ab"   # blue diamond marker
+_MRCA_MARKER              = "#1864ab"   # blue diamond & clade tip markers
 _TIP_SISTER_MARKER_LEFT   = "#862e9c"   # purple diamond marker
 _TIP_SISTER_MARKER_RIGHT  = "#2b8a3e"   # green diamond marker
+_COMPLEMENT_ACCENT        = "#0ca678"   # teal (teal.7): MRCA complement tips
+_COMPLEMENT_CONN          = "rgba(12,166,120,0.7)"
 
 # Off-white backbone for dark mode: the light-grey ``_SKELETON_DIM``
 # recedes on a white canvas, but needs to be lighter to stay legible
@@ -367,7 +372,7 @@ def _highlight_overlay_trace(
     tips_by_name,
     highlight,
     *,
-    color="#e63946",
+    color,
     size=8,
     extra="",
     also_tips=None,
@@ -399,7 +404,7 @@ def _connector_overlay_trace(
     tips2,
     highlight,
     *,
-    color="rgba(230,57,70,0.7)",
+    color,
     width=1.5,
     extra="",
 ):
@@ -425,13 +430,18 @@ def _connector_overlay_trace(
 
 
 def _patch_traces(traces_by_idx: dict[int, dict | None]) -> Patch:
-    """Build a Dash Patch updating x/y (and text for non-branch traces) by trace index."""
+    """Build a Dash Patch updating x/y/text and marker/line colour by trace index."""
     patch = Patch()
     for idx, trace in traces_by_idx.items():
         patch["data"][idx]["x"] = trace["x"] if trace else []
         patch["data"][idx]["y"] = trace["y"] if trace else []
         if idx not in _TANGLEGRAM_BRANCH_INDICES:
             patch["data"][idx]["text"] = trace["text"] if trace else []
+        if trace:
+            if "marker" in trace and "color" in trace["marker"]:
+                patch["data"][idx]["marker"]["color"] = trace["marker"]["color"]
+            if "line" in trace and "color" in trace["line"]:
+                patch["data"][idx]["line"]["color"] = trace["line"]["color"]
     return patch
 
 
@@ -586,14 +596,14 @@ def _clade_sister_overlay_traces(highlight, layout, *, connect: bool) -> dict[in
 
 
 def _complement_overlay_traces(complement1, complement2, tips1, tips2) -> dict[int, dict]:
-    """Build the green marker + connector traces for complementary tips on both trees."""
+    """Build the teal marker + connector traces for complementary tips on both trees."""
     all_comp = complement1 | complement2
     return {
         _TANGLEGRAM_COMPLEMENT_TIPS: _highlight_overlay_trace(
-            tips1, all_comp, color="#2f9e44", size=8, also_tips=tips2
+            tips1, all_comp, color=_COMPLEMENT_ACCENT, size=8, also_tips=tips2
         ),
         _TANGLEGRAM_COMPLEMENT_CONN: _connector_overlay_trace(
-            tips1, tips2, all_comp, color="rgba(47,158,68,0.7)", width=1.5
+            tips1, tips2, all_comp, color=_COMPLEMENT_CONN, width=1.5
         ),
     }
 
@@ -610,6 +620,23 @@ def _complement_tips_for_clade(highlight, layout) -> dict[str, set]:
             mrca = _find_mrca(root, spans, min(ys), max(ys))
             complement[key] = {n.name for n in _collect_nodes(mrca) if n.is_tip} - highlight
     return complement
+
+
+def _build_tip_branch_trace(taxon, layout):
+    """Build the red terminal stem branch for a single selected rogue taxon on both trees."""
+    xs, ys = [], []
+    for sisters, tips, x_offset, x_scale, x_flip in (
+        (layout["sisters1"], layout["tips1"], 0.0, layout["scale1"], False),
+        (layout["sisters2"], layout["tips2"], layout["right_start"] + 1.0, layout["scale2"], True),
+    ):
+        entry = sisters.get(taxon)
+        coord = tips.get(taxon)
+        if not entry or not coord:
+            continue
+        px = _plot_x(entry[0].x, x_offset, x_scale, x_flip)
+        xs += [px, coord[0], None]
+        ys += [coord[1], coord[1], None]
+    return _branch_overlay_trace(xs, ys, _ROGUE_TIP_ACCENT)
 
 
 def _build_mrca_traces(highlight, layout):
@@ -689,7 +716,7 @@ def _tanglegram_tip_title_children(taxon, tip_row):
             variant="light",
             size="md",
             style={
-                "fontFamily": "monospace",
+                "fontFamily": "var(--mantine-font-family-monospace)",
                 "textTransform": "none",
                 "verticalAlign": "middle",
             },
@@ -730,34 +757,6 @@ def _tanglegram_height(px_per_tip, max_y):
     natural = int(max_y * px_per_tip) + 60
     cap = _TANGLEGRAM_DEFAULT_MAX_HEIGHT if px_per_tip == 1 else _TANGLEGRAM_WEBGL_MAX_HEIGHT
     return max(300, min(natural, cap))
-
-
-def _tanglegram_placeholder_fig():
-    """The empty-state figure that lives in the tanglegram panel
-    before any Compare+click has happened — also restored when the
-    user clears all data."""
-    return {
-        "data": [],
-        "layout": {
-            "height": 200,
-            "xaxis": {"visible": False},
-            "yaxis": {"visible": False},
-            "plot_bgcolor": "white",
-            "paper_bgcolor": "white",
-            "margin": {"l": 0, "r": 0, "t": 0, "b": 0},
-            "annotations": [{
-                "text": "Select two consensus trees and click "
-                        "<b>Compare Clade Frequencies</b>,"
-                        " then click a dot in the scatter "
-                        "above to draw the tanglegram.",
-                "xref": "paper", "yref": "paper",
-                "x": 0.5, "y": 0.5,
-                "showarrow": False,
-                "font": {"size": 13, "color": "#888"},
-                "align": "center",
-            }],
-        },
-    }
 
 
 def clear_clade_freq_caches():
@@ -1107,9 +1106,8 @@ _TIP_UNAVAILABLE_STATE = html.Div([
     icon("tabler:info-circle", size=24, style={"opacity": 0.6}),
     dmc.Text("Tip Instability Unavailable", fw=600, size="sm"),
     dmc.Text(
-        "Immediate sister-clade Jaccard instability requires strictly binary rooted trees "
-        "with persisted RootedFactsSnapshot splits. Unrooted bipartition scatter and "
-        "tanglegram views remain active.",
+        "Immediate sister-clade Jaccard instability requires strictly binary rooted trees. "
+        "Unrooted bipartition scatter and tanglegram views remain active.",
         size="xs", c="dimmed",
     ),
 ], className="tt-tip-instability-empty")
@@ -1133,7 +1131,7 @@ def _tip_detail_footer(selected_row: dict[str, Any] | None):
                             html.Strong("Selected: "),
                             html.Span(
                                 selected_row["taxon"],
-                                style={"fontFamily": "monospace", "fontWeight": 600, "color": "#e63946"},
+                                style={"fontFamily": "var(--mantine-font-family-monospace)", "fontWeight": 600, "color": "#e63946"},
                             ),
                         ]
                     ),
@@ -2436,8 +2434,10 @@ def register_clade_explore_callbacks():
                 return (no_update,) * 5
 
             highlight = {taxon}
-            red_tips = highlight
-            mrca_subtree = _branch_overlay_trace([], [], _MRCA_ACCENT)
+            conn_tips = highlight
+            tip_color = _ROGUE_TIP_ACCENT
+            conn_color = _ROGUE_TIP_CONN
+            mrca_subtree = _build_tip_branch_trace(taxon, layout)
             mrca_marker = _mrca_diamond_trace([], [], [], _MRCA_MARKER, size=10)
             sister_traces = _tip_sister_overlay_traces(taxon, layout, connect=bool(sister_on))
             comp_traces = _complement_overlay_traces(set(), set(), tips1, tips2)
@@ -2450,7 +2450,9 @@ def register_clade_explore_callbacks():
                 return (no_update,) * 5
             column_j = int(resolved["column_j"])
             highlight = set(resolved["tip_names"])
-            red_tips = highlight if clade_connect_on else set()
+            conn_tips = highlight if clade_connect_on else set()
+            tip_color = _MRCA_MARKER
+            conn_color = _MRCA_CONN
 
             entry1 = state.get_consensus_tree_registry_entry(uid1)
             entry2 = state.get_consensus_tree_registry_entry(uid2)
@@ -2470,9 +2472,9 @@ def register_clade_explore_callbacks():
 
         dynamic = {
             _TANGLEGRAM_MRCA_SUBTREE: mrca_subtree,
-            _TANGLEGRAM_HIGHLIGHT_LEFT: _highlight_overlay_trace(tips1, red_tips),
-            _TANGLEGRAM_HIGHLIGHT_RIGHT: _highlight_overlay_trace(tips2, red_tips),
-            _TANGLEGRAM_CONNECTORS: _connector_overlay_trace(tips1, tips2, red_tips),
+            _TANGLEGRAM_HIGHLIGHT_LEFT: _highlight_overlay_trace(tips1, conn_tips, color=tip_color),
+            _TANGLEGRAM_HIGHLIGHT_RIGHT: _highlight_overlay_trace(tips2, conn_tips, color=tip_color),
+            _TANGLEGRAM_CONNECTORS: _connector_overlay_trace(tips1, tips2, conn_tips, color=conn_color),
             _TANGLEGRAM_MRCA_MARKER: mrca_marker,
             **sister_traces,
             **comp_traces,
@@ -2585,7 +2587,7 @@ def register_clade_explore_callbacks():
         prevent_initial_call=True,
     )
     def toggle_complement_highlights(checked, click_data, uid1, uid2, current_pair):
-        """Show or hide the complementary-tip green overlay without a new scatter click."""
+        """Show or hide the complementary-tip teal overlay without a new scatter click."""
         if (
             not click_data
             or click_data.get("kind") == "tip"
@@ -2652,7 +2654,7 @@ def register_clade_explore_callbacks():
         prevent_initial_call=True,
     )
     def toggle_clade_connectors(checked, click_data, uid1, uid2, current_pair):
-        """Show or hide red cross-tree clade connectors without a new scatter click."""
+        """Show or hide blue cross-tree clade connectors without a new scatter click."""
         if (
             not click_data
             or click_data.get("kind") == "tip"
@@ -2676,9 +2678,9 @@ def register_clade_explore_callbacks():
         tips1, tips2 = layout["tips1"], layout["tips2"]
         highlight = set(resolved["tip_names"])
         return _patch_traces({
-            _TANGLEGRAM_HIGHLIGHT_LEFT: _highlight_overlay_trace(tips1, highlight),
-            _TANGLEGRAM_HIGHLIGHT_RIGHT: _highlight_overlay_trace(tips2, highlight),
-            _TANGLEGRAM_CONNECTORS: _connector_overlay_trace(tips1, tips2, highlight),
+            _TANGLEGRAM_HIGHLIGHT_LEFT: _highlight_overlay_trace(tips1, highlight, color=_MRCA_MARKER),
+            _TANGLEGRAM_HIGHLIGHT_RIGHT: _highlight_overlay_trace(tips2, highlight, color=_MRCA_MARKER),
+            _TANGLEGRAM_CONNECTORS: _connector_overlay_trace(tips1, tips2, highlight, color=_MRCA_CONN),
         })
 
     @callback(

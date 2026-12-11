@@ -97,7 +97,7 @@ def stop_button(which: str):
         id={"type": "compute-stop", "which": which},
         color="red",
         variant="filled",
-        size="md",
+        size="sm",
         # Never shrink — keeps the full "Stop" label visible when it
         # sits next to a long message in a no-wrap flex row.
         style={"flexShrink": 0},
@@ -160,7 +160,7 @@ def computing_banner(title: str, message: str, which: str,
                     color="blue",
                 ),
                 dmc.Text(
-                    "starting…",
+                    "Starting…",
                     size="xs",
                     c="dimmed",
                     id={"type": "compute-progress-label", "which": which},

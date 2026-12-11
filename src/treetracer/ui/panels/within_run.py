@@ -5,7 +5,7 @@ import dash_mantine_components as dmc
 from dash import dcc, html
 
 from ...icons import icon
-from ...plot_utils import placeholder_fig
+from ...plot_utils import MDS_EMPTY_TEXT, placeholder_fig
 from ..widgets import progress_block, stop_button
 
 
@@ -42,7 +42,7 @@ def _add_within_run_panel():
                                     data=[], value=None, size="xs",
                                     style={"width": "100%"},
                                 ),
-                                style={"width": "270px", "flexShrink": 0, "flexGrow": 0},
+                                style={"flex": "1 1 180px", "minWidth": "160px", "maxWidth": "270px"},
                             ),
                             html.Div(
                                 dmc.Select(
@@ -52,7 +52,7 @@ def _add_within_run_panel():
                                     data=[], value=None, size="xs",
                                     style={"width": "100%"},
                                 ),
-                                style={"width": "430px", "flexShrink": 0, "flexGrow": 0},
+                                style={"flex": "2 1 220px", "minWidth": "180px", "maxWidth": "430px"},
                             ),
                             html.Div(
                                 dmc.Select(label="X", id="within-run-dim-x",
@@ -72,7 +72,7 @@ def _add_within_run_panel():
                                            style={"width": "100%"}),
                                 style={"width": "80px", "flexShrink": 0, "flexGrow": 0},
                             ),
-                        ], align="flex-end", gap="md", wrap="nowrap"),
+                        ], align="flex-end", gap="md", wrap="wrap"),
                         dmc.Group(
                             [
                                 html.Div(id="within-run-info"),
@@ -84,7 +84,7 @@ def _add_within_run_panel():
                     ],
                     gap="xs",
                 ),
-                withBorder=True, p="sm", radius="sm", shadow="xs",
+                withBorder=True, p="sm", radius="sm",
                 style={"width": "100%"},
             ),
 
@@ -100,7 +100,7 @@ def _add_within_run_panel():
                         size="xs",
                         styles={"markLabel": {"fontSize": "10px"}},
                     ),
-                ], style={"width": "420px", "alignSelf": "center"}),
+                ], style={"flex": "1 1 200px", "minWidth": "140px", "maxWidth": "420px", "alignSelf": "center"}),
                 dmc.Text("Window:", size="xs", fw=500, style={"alignSelf": "center"}),
                 dmc.NumberInput(
                     id="within-run-window-size",
@@ -109,7 +109,7 @@ def _add_within_run_panel():
                     styles={"input": {"height": "28px"}},
                 ),
                 dmc.ActionIcon(
-                    icon("tabler:player-play-filled", size=20),
+                    icon("tabler:player-play-filled", size=16),
                     id="within-run-play-button",
                     variant="filled", color="blue", size="md",
                 ),
@@ -155,7 +155,7 @@ def _add_within_run_panel():
                     dmc.Button(
                         html.Span("Export .trees", className="tt-analysis-action-text"),
                         id="within-run-export-trees",
-                        variant="filled", color="green", size="xs",
+                        variant="light", color="blue", size="xs",
                         disabled=True,
                         leftSection=icon("tabler:download", size=14),
                         className="tt-analysis-collapse-button",
@@ -188,7 +188,7 @@ def _add_within_run_panel():
                         html.Span("Export", className="tt-analysis-action-text"),
                         id="within-run-export-pdf",
                         variant="light", size="xs",
-                        leftSection=icon("tabler:download", size=20),
+                        leftSection=icon("tabler:download", size=14),
                         className="tt-analysis-collapse-button",
                         classNames={
                             "inner": "tt-analysis-action-inner",
@@ -198,7 +198,7 @@ def _add_within_run_panel():
                     ),
                     label="Export SVG",
                 ),
-            ], align="center", gap="sm", wrap="nowrap",
+            ], align="center", gap="sm", wrap="wrap",
                id="within-run-controls-paper",
                className="tt-analysis-controls",
                style={"display": "none"}),
@@ -223,9 +223,7 @@ def _add_within_run_panel():
             # so the empty state is consistent across the two tabs.
             dcc.Graph(
                 id="within-run-graph",
-                figure=placeholder_fig(
-                    "No MDS result selected. Compute an MDS in the Compute tab."
-                ),
+                figure=placeholder_fig(MDS_EMPTY_TEXT),
                 style={"height": "calc(100vh - 320px)"},
                 # Hide Plotly's modebar — its toolbar overlaps the legend
                 # when many files are loaded, and the zoom/pan/export

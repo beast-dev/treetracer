@@ -48,12 +48,12 @@ def _add_about_modal():
                         gap=2,
                     ),
                     dmc.Text(
-                        "TreeTracer is a diagnostic tool used to visualize convergence of tree topologies"
+                        "TreeTracer is a diagnostic tool used to visualize convergence of tree topologies."
                     ),
                     dmc.Title("Citation", order=4),
                     dmc.Text("To cite TreeTracer, please use the following citation:"),
                     dmc.Blockquote(
-                        children=[dmc.Text("TBD", fs="italic")]
+                        children=[dmc.Text("Manuscript in preparation.", fs="italic")]
                     ),
                 ],
             )
@@ -114,7 +114,7 @@ def _add_export_drawer():
                             ),
                             html.Div(id="rf-matrix-info"),
                             dmc.Button(
-                                "Export Selected",
+                                "Export RF Matrix",
                                 id="export-rf-button",
                                 variant="outline",
                                 color="blue",
@@ -197,85 +197,89 @@ def add_main_body():
             ),
             dmc.TabsPanel(
                 html.Div([
-                    dmc.Group(
-                        [
+                    dmc.Stack([
+                        dmc.Paper([
                             dmc.Group(
                                 [
-                                    dmc.Title("RF Distances", order=4),
-                                    dmc.Badge(
-                                        "0",
-                                        id="rf-matrix-count-main",
-                                        variant="light",
-                                        color="gray",
-                                        size="sm",
+                                    dmc.Group(
+                                        [
+                                            dmc.Title("RF Distances", order=4),
+                                            dmc.Badge(
+                                                "0",
+                                                id="rf-matrix-count-main",
+                                                variant="light",
+                                                color="gray",
+                                                size="sm",
+                                            ),
+                                        ],
+                                        gap="xs",
+                                        align="center",
                                     ),
+                                    _save_action("open-rf-export-drawer", "Save RF matrix"),
                                 ],
-                                gap="xs",
+                                justify="space-between",
                                 align="center",
+                                mb="sm",
                             ),
-                            _save_action("open-rf-export-drawer", "Save RF matrix"),
-                        ],
-                        justify="space-between",
-                        align="center",
-                        mb="sm",
-                    ),
-                    html.Div(id="compute-trees-table"),
-                    dmc.Space(h=10),
-                    dmc.Button(
-                        "Compute RF Distances",
-                        id="compute-rf-button",
-                        variant="filled",
-                        color="green",
-                        size="sm",
-                        disabled=True,
-                    ),
-                    dmc.Space(h=10),
-                    html.Div(id="compute-rf-output"),
-                    # Tree-Space MDS section
-                    dmc.Divider(my="lg"),
-                    dmc.Group(
-                        [
+                            html.Div(id="compute-trees-table"),
+                            dmc.Space(h=10),
+                            dmc.Button(
+                                "Compute RF Distances",
+                                id="compute-rf-button",
+                                variant="filled",
+                                color="green",
+                                size="sm",
+                                disabled=True,
+                            ),
+                            dmc.Space(h=10),
+                            html.Div(id="compute-rf-output"),
+                        ], p="md", withBorder=True, radius="sm"),
+                        dmc.Paper([
                             dmc.Group(
                                 [
-                                    dmc.Title("Tree-Space MDS", order=4),
-                                    dmc.Badge(
-                                        "0",
-                                        id="mds-result-count-main",
-                                        variant="light",
-                                        color="gray",
-                                        size="sm",
+                                    dmc.Group(
+                                        [
+                                            dmc.Title("Tree-Space MDS", order=4),
+                                            dmc.Badge(
+                                                "0",
+                                                id="mds-result-count-main",
+                                                variant="light",
+                                                color="gray",
+                                                size="sm",
+                                            ),
+                                        ],
+                                        gap="xs",
+                                        align="center",
                                     ),
+                                    _save_action("open-mds-export-drawer", "Save MDS result"),
                                 ],
-                                gap="xs",
+                                justify="space-between",
                                 align="center",
+                                mb="sm",
                             ),
-                            _save_action("open-mds-export-drawer", "Save MDS result"),
-                        ],
-                        justify="space-between",
-                        align="center",
-                        mb="sm",
-                    ),
-                    dmc.Select(
-                        id="mds-distmat-select",
-                        label="RF Matrix",
-                        placeholder="No distance matrix available",
-                        data=[],
-                        value=None,
-                        size="sm",
-                    ),
-                    html.Div(id="mds-distmat-info", style={"marginTop": "6px"}),
-                    html.Div(id="mds-status-text"),
-                    dmc.Space(h=10),
-                    dmc.Button(
-                        "Compute MDS",
-                        id="compute-mds-button",
-                        variant="filled",
-                        color="blue",
-                        size="sm",
-                        disabled=True,
-                    ),
-                    dmc.Space(h=10),
-                    html.Div(id="compute-mds-output"),
+                            dmc.Select(
+                                id="mds-distmat-select",
+                                label="RF Matrix",
+                                placeholder="No distance matrix available",
+                                data=[],
+                                value=None,
+                                size="sm",
+                            ),
+                            html.Div(id="mds-distmat-info", style={"marginTop": "6px"}),
+                            html.Div(id="mds-status-text"),
+                            dmc.Space(h=10),
+                            dmc.Button(
+                                "Compute MDS",
+                                id="compute-mds-button",
+                                variant="filled",
+                                color="green",
+                                size="sm",
+                                disabled=True,
+                            ),
+                            dmc.Space(h=10),
+                            html.Div(id="compute-mds-output"),
+                        ], p="md", withBorder=True, radius="sm"),
+                    ], gap="md"),
                 ], style={"padding": "10px"}),
                 value="compute",
             ),

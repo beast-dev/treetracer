@@ -95,7 +95,7 @@
 }
 
 .tt-consensus-tree-name-text {
-  font-family: monospace;
+  font-family: var(--mantine-font-family-monospace);
 }
 
 .tt-consensus-tree-name-col {
@@ -224,14 +224,14 @@
   border-color: #5c5f66;
 }
 [data-mantine-color-scheme="dark"] .rc-slider-track {
-  background-color: #748ffc;
+  background-color: var(--mantine-color-blue-filled, #228be6);
 }
 
 /* Tip Instability Table (Compare Consensus side-by-side workspace). */
 .tt-tip-instability-card {
   display: flex;
   flex-direction: column;
-  height: 450px;
+  height: 510px;
 }
 
 .tt-tip-instability-scroll {
@@ -329,7 +329,7 @@
 
 .tt-tip-taxon-text {
   display: block;
-  font-family: monospace;
+  font-family: var(--mantine-font-family-monospace);
   font-size: 11.5px;
 }
 
@@ -403,11 +403,25 @@
   min-height: 26px;
 }
 
+.tt-tanglegram-controls-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(auto, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+
 .tt-tanglegram-toolbar {
+  grid-column: 2;
   padding: 5px 16px;
   border-radius: 999px;
   background: #f8f9fa;
   border: 1px solid var(--mantine-color-default-border);
+}
+
+.tt-tanglegram-export {
+  grid-column: 3;
+  justify-self: end;
 }
 
 .tt-tanglegram-toolbar .mantine-Switch-root[data-disabled] .mantine-Switch-label,

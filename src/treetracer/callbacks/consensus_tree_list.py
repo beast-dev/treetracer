@@ -106,7 +106,7 @@ def _entry_summary_row(entry, *, show_mode=False, source):
             className="tt-consensus-tree-name-col",
         )
     else:
-        name_cell = dmc.TableTd(name, style={"fontFamily": "monospace"})
+        name_cell = dmc.TableTd(name, style={"fontFamily": "var(--mantine-font-family-monospace)"})
 
     cells = [name_cell]
     if show_mode:
@@ -130,7 +130,7 @@ def _entry_summary_row(entry, *, show_mode=False, source):
             icon_name="tabler:tree",
             disabled=not cached,
             title=("View in PearTree" if cached
-                   else "summary tree was evicted; recompute to view"),
+                   else "Summary tree was evicted; recompute to view"),
         ),
         _row_action_button(
             kind="consensus-tree-row-delete",

@@ -10,14 +10,15 @@ import dash_mantine_components as dmc
 from dash import dcc, html
 
 from ...icons import icon
+from ...plot_utils import tanglegram_placeholder_fig
 
 
 def _range_slider_wrap(wrap_id, title, *, hidden=False, **slider_kwargs):
     return html.Div(
         dmc.Stack([
-            dmc.Text(title, size="sm", fw=500),
+            dmc.Text(title, size="xs", fw=500),
             dmc.RangeSlider(
-                w=260, size="md", styles={"markLabel": {"fontSize": "12px"}},
+                w=260, size="xs", styles={"markLabel": {"fontSize": "11px"}},
                 **slider_kwargs,
             ),
         ], gap=6),
@@ -43,7 +44,7 @@ def _export_svg_button(button_id):
             variant="light",
             size="xs",
             disabled=True,
-            leftSection=icon("tabler:download", size=20),
+            leftSection=icon("tabler:download", size=14),
             **{"aria-label": "Export SVG"},
         ),
         label="Export SVG",
@@ -58,13 +59,7 @@ def _add_clade_freq_panel():
     scatter controls, side-by-side scatter + Tip Instability Table, and tanglegram.
     """
     return dmc.Paper([
-        dmc.Group([
-            dmc.Title("Clade Frequency & Tip Instability Comparison", order=5),
-            dmc.Badge(
-                "select two consensus trees above and click Compare",
-                variant="light", size="sm",
-            ),
-        ], gap="sm", align="center"),
+        dmc.Title("Clade Frequency & Tip Instability Comparison", order=5),
 
         dmc.Space(h=10),
 
@@ -77,7 +72,7 @@ def _add_clade_freq_panel():
                             id="clade-freq-color-by-tooltip",
                             label=(
                                 "Clade instability requires strictly binary "
-                                "rooted snapshots (RootedFactsSnapshot)"
+                                "rooted trees."
                             ),
                             disabled=True,
                             withArrow=True,
@@ -90,7 +85,7 @@ def _add_clade_freq_panel():
                                 ],
                                 value="clade_size",
                                 allowDeselect=False,
-                                size="sm",
+                                size="xs",
                                 w=185,
                             ),
                         ),
@@ -126,7 +121,7 @@ def _add_clade_freq_panel():
                     id="clade-freq-exclusive-only",
                     label="Show only clades present in a single consensus tree",
                     checked=False,
-                    size="sm",
+                    size="xs",
                 ),
             ],
             justify="space-between", align="center", w="100%", mt=4, mb=0,
@@ -138,38 +133,41 @@ def _add_clade_freq_panel():
         dmc.Grid(
             [
                 dmc.GridCol(
-                    [
-                        dmc.Group(
-                            [
-                                dmc.Text("Clade Frequencies", fw=600, size="sm"),
-                                _export_svg_button("export-clade-scatter-button"),
-                            ],
-                            justify="space-between",
-                            align="center",
-                            mb=4,
-                        ),
-                        dmc.Group(
-                            [
-                                dmc.Text(
-                                    "", id="clade-freq-tip-filter-banner-text",
-                                    className="tt-tip-filter-banner-text", size="xs", fw=600,
-                                ),
-                                dmc.ActionIcon(
-                                    "×", id="clade-freq-tip-banner-dismiss",
-                                    size="xs", variant="subtle", color="red",
-                                    **{"aria-label": "Clear selected tip"},
-                                ),
-                            ],
-                            id="clade-freq-tip-filter-banner",
-                            className="tt-tip-filter-banner",
-                            gap=6, align="center", wrap="nowrap", style={"display": "none"},
-                        ),
-                        dcc.Loading(
-                            html.Div(id="clade-freq-plot"),
-                            type="circle",
-                            parent_style={"minHeight": "450px"},
-                        ),
-                    ],
+                    dmc.Paper(
+                        [
+                            dmc.Group(
+                                [
+                                    dmc.Text("Clade Frequencies", fw=600, size="sm"),
+                                    _export_svg_button("export-clade-scatter-button"),
+                                ],
+                                justify="space-between",
+                                align="center",
+                                mb=4,
+                            ),
+                            dmc.Group(
+                                [
+                                    dmc.Text(
+                                        "", id="clade-freq-tip-filter-banner-text",
+                                        className="tt-tip-filter-banner-text", size="xs", fw=600,
+                                    ),
+                                    dmc.ActionIcon(
+                                        "×", id="clade-freq-tip-banner-dismiss",
+                                        size="xs", variant="subtle", color="red",
+                                        **{"aria-label": "Clear selected tip"},
+                                    ),
+                                ],
+                                id="clade-freq-tip-filter-banner",
+                                className="tt-tip-filter-banner",
+                                gap=6, align="center", wrap="nowrap", style={"display": "none"},
+                            ),
+                            dcc.Loading(
+                                html.Div(id="clade-freq-plot"),
+                                type="circle",
+                                parent_style={"minHeight": "450px"},
+                            ),
+                        ],
+                        withBorder=True, radius="sm", p="sm", h="100%",
+                    ),
                     span={"base": 12, "lg": 6},
                 ),
                 dmc.GridCol(
@@ -200,7 +198,7 @@ def _add_clade_freq_panel():
                                 [
                                     dmc.TextInput(
                                         id="tip-instability-search",
-                                        placeholder="Search taxon...",
+                                        placeholder="Search taxon…",
                                         size="xs", style={"flex": "1"},
                                     ),
                                     dmc.Select(
@@ -248,31 +246,38 @@ def _add_clade_freq_panel():
             ],
             gutter="md", align="stretch", mb="sm",
         ),
-        # Sticky tanglegram header + centered horizontal overlay toggles.
+        # Sticky tanglegram header + centered overlay toggles + right-aligned export.
         html.Div(
             [
                 html.Div(id="clade-freq-tanglegram-title", className="tt-tanglegram-title"),
-                dmc.Group(
+                html.Div(
                     [
-                        _toolbar_switch(
-                            "tanglegram-clade-toggle", "Connect clade", "red",
-                            "Highlight and connect tips of the selected clade across both trees",
+                        dmc.Group(
+                            [
+                                _toolbar_switch(
+                                    "tanglegram-clade-toggle", "Connect clade", "blue",
+                                    "Highlight and connect tips of the selected clade across both trees",
+                                ),
+                                dmc.Divider(orientation="vertical", h=16),
+                                _toolbar_switch(
+                                    "tanglegram-sister-toggle", "Connect sisters", "grape",
+                                    "Connect immediate sister clades across both trees: shared (amber), G1-only (purple), G2-only (green) (monophyletic sides only)",
+                                ),
+                                dmc.Divider(orientation="vertical", h=16),
+                                _toolbar_switch(
+                                    "tanglegram-complement-toggle", "Clade complement", "teal",
+                                    "Highlight tips inside the MRCA that are not part of the selected clade",
+                                ),
+                            ],
+                            className="tt-tanglegram-toolbar",
+                            gap="lg", align="center", justify="center", wrap="wrap",
                         ),
-                        dmc.Divider(orientation="vertical", h=16),
-                        _toolbar_switch(
-                            "tanglegram-sister-toggle", "Connect sisters", "grape",
-                            "Connect immediate sister clades across both trees: shared (amber), G1-only (purple), G2-only (green) (monophyletic sides only)",
+                        html.Div(
+                            _export_svg_button("export-clade-tanglegram-button"),
+                            className="tt-tanglegram-export",
                         ),
-                        dmc.Divider(orientation="vertical", h=16),
-                        _toolbar_switch(
-                            "tanglegram-complement-toggle", "Clade complement", "green",
-                            "Highlight tips inside the MRCA that are not part of the selected clade",
-                        ),
-                        dmc.Divider(orientation="vertical", h=16),
-                        _export_svg_button("export-clade-tanglegram-button"),
                     ],
-                    className="tt-tanglegram-toolbar",
-                    gap="lg", align="center", justify="center", wrap="wrap",
+                    className="tt-tanglegram-controls-row",
                 ),
             ],
             className="tt-tanglegram-sticky-header",
@@ -281,28 +286,7 @@ def _add_clade_freq_panel():
             dcc.Loading(
                 dcc.Graph(
                     id="clade-freq-tanglegram",
-                    figure={
-                        "data": [],
-                        "layout": {
-                            "height": 200,
-                            "xaxis": {"visible": False},
-                            "yaxis": {"visible": False},
-                            "plot_bgcolor": "rgba(0,0,0,0)",
-                            "paper_bgcolor": "rgba(0,0,0,0)",
-                            "margin": {"l": 0, "r": 0, "t": 0, "b": 0},
-                            "annotations": [{
-                                "text": "Select two consensus trees and click "
-                                        "<b>Compare Clade Frequencies</b>,"
-                                        " then click a dot in the scatter "
-                                        "above to draw the tanglegram.",
-                                "xref": "paper", "yref": "paper",
-                                "x": 0.5, "y": 0.5,
-                                "showarrow": False,
-                                "font": {"size": 13, "color": "#888"},
-                                "align": "center",
-                            }],
-                        },
-                    },
+                    figure=tanglegram_placeholder_fig(),
                     config={"displayModeBar": False},
                     style={"width": "100%"},
                 ),

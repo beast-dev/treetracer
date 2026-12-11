@@ -46,7 +46,7 @@ def _add_diagnostics_panel():
                         size="md", fw=500, c="dimmed",
                     ),
                     dmc.Text(
-                        "Compute an RF matrix in the Compute tab, then "
+                        "Compute an RF matrix in the Compute Distances tab, then "
                         "pick one above to enable the diagnostics.",
                         size="sm", c="dimmed",
                     ),
@@ -68,16 +68,16 @@ def _add_diagnostics_panel():
                     dmc.Badge("from tree metadata", variant="light", size="sm"),
                     dmc.NumberInput(
                         id="lnl-burnin-input",
-                        label="Burnin",
+                        label="Burn-in (trees)",
                         value=0,
                         min=0,
                         step=100,
                         size="xs",
-                        w=120,
+                        w=140,
                     ),
                     dmc.Button("Export", id="export-lnl-trace-button", variant="light",
                                size="xs", disabled=True,
-                               leftSection=icon("tabler:download", size=20)),
+                               leftSection=icon("tabler:download", size=14)),
                     # ``flex-end`` lines every control on the row's
                     # bottom edge. The Burnin ``NumberInput`` has a
                     # stacked label and is therefore taller than the
@@ -102,6 +102,7 @@ def _add_diagnostics_panel():
                         placeholder="Reference group",
                         data=[],
                         value=None,
+                        size="xs",
                         w=200,
                     ),
                     dmc.Select(
@@ -112,28 +113,29 @@ def _add_diagnostics_panel():
                             {"value": "first", "label": "First tree"},
                         ],
                         value="last",
+                        size="xs",
                         w=150,
                     ),
                     dmc.NumberInput(
                         id="rf-burnin-input",
-                        label="Burnin",
+                        label="Burn-in (trees)",
                         value=0,
                         min=0,
                         step=100,
                         size="xs",
-                        w=120,
+                        w=140,
                     ),
                     dmc.Button(
                         "Compute RF Trace",
                         id="compute-rf-trace-button",
                         variant="filled",
                         color="green",
-                        size="sm",
+                        size="xs",
                         disabled=True,
                     ),
                     dmc.Button("Export", id="export-rf-trace-button", variant="light",
                                size="xs", disabled=True,
-                               leftSection=icon("tabler:download", size=20)),
+                               leftSection=icon("tabler:download", size=14)),
                     # Bottom-align (see Log-Posterior Trace) so the
                     # labeled Burnin input doesn't drift above the row.
                 ], align="flex-end", gap="md"),
@@ -176,7 +178,7 @@ def _add_diagnostics_panel():
                         id="compute-pseudo-ess-button",
                         variant="filled",
                         color="green",
-                        size="sm",
+                        size="xs",
                         disabled=True,
                     ),
                 ], align="flex-end", gap="md"),

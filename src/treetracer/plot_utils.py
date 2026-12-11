@@ -16,6 +16,9 @@ def retheme_figure(fig_dict, *, skip_invalid=False):
     return fig
 
 
+MDS_EMPTY_TEXT = "No MDS result selected. Compute an MDS in the Compute Distances tab."
+
+
 def placeholder_fig(text):
     """Empty figure with centered placeholder text. Used so the between-run
     Graph component can exist statically (giving selection callbacks a stable
@@ -37,6 +40,32 @@ def placeholder_fig(text):
             "margin": {"l": 0, "r": 0, "t": 0, "b": 0},
             "plot_bgcolor": "rgba(0,0,0,0)",
             "paper_bgcolor": "rgba(0,0,0,0)",
+        },
+    }
+
+
+def tanglegram_placeholder_fig():
+    """Empty-state figure for the tanglegram before Compare+click and after Clear Data."""
+    return {
+        "data": [],
+        "layout": {
+            "height": 200,
+            "xaxis": {"visible": False},
+            "yaxis": {"visible": False},
+            "plot_bgcolor": "rgba(0,0,0,0)",
+            "paper_bgcolor": "rgba(0,0,0,0)",
+            "margin": {"l": 0, "r": 0, "t": 0, "b": 0},
+            "annotations": [{
+                "text": "Select two consensus trees and click "
+                        "<b>Compare Clade Frequencies</b>,"
+                        " then click a dot in the scatter "
+                        "above to draw the tanglegram.",
+                "xref": "paper", "yref": "paper",
+                "x": 0.5, "y": 0.5,
+                "showarrow": False,
+                "font": {"size": 13, "color": "#888"},
+                "align": "center",
+            }],
         },
     }
 
@@ -65,7 +94,7 @@ N_TRAILING_OVERLAYS = N_SELECTION_OVERLAYS + N_CONSENSUS_TREE_OVERLAYS
 
 _OVERLAY_STYLES = {
     "selection": {
-        "color": "red",
+        "color": "#e63946",
         "size3d": 8,
         "size2d": 12,
         "line2d_width": 1.5,

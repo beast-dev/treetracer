@@ -10,7 +10,7 @@ from ..state import (
     clear_all_distmats,
     clear_all_mds_results,
 )
-from ..plot_utils import placeholder_fig
+from ..plot_utils import MDS_EMPTY_TEXT, placeholder_fig
 from .clade_explore import clear_clade_freq_caches, _tanglegram_placeholder_fig
 from ._helpers import _open_file_dialog
 
@@ -735,9 +735,7 @@ def register_sidebar_callbacks():
                 None,            # within-run-treenum-range-store
                 {"display": "none"},  # within-run-controls-paper style
                 html.Div(),      # within-run-info
-                placeholder_fig(  # within-run-graph: same empty-state as between-run
-                    "No MDS result selected. Compute an MDS in the Compute tab."
-                ),
+                placeholder_fig(MDS_EMPTY_TEXT),  # within-run-graph: same empty-state as between-run
                 [],              # within-run-selected-trees-store
                 html.Div(),      # pseudo-ess-output
                 [],              # consensus-tree-registry-store

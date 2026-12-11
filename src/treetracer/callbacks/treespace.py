@@ -12,8 +12,8 @@ from ..ui.widgets import (
     SUMMARY_METHOD_MRHIPSTR,
 )
 from ..plot_utils import (
-    make_plot_grid, add_trace_multiplot_interleaved, placeholder_fig,
-    retheme_figure,
+    MDS_EMPTY_TEXT, make_plot_grid, add_trace_multiplot_interleaved,
+    placeholder_fig, retheme_figure,
 )
 from ..consensus_tree._canonical_remap import (
     _substitute_newick_labels,
@@ -259,7 +259,7 @@ def register_treespace_callbacks():
             1, 100, [1, 100], [],
             html.Div(),
             {"display": "none"},
-            placeholder_fig("No MDS result selected. Compute an MDS in the Compute tab."),
+            placeholder_fig(MDS_EMPTY_TEXT),
             [],
             True,
             True,

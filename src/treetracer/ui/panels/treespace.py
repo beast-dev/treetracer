@@ -6,7 +6,7 @@ import dash_mantine_components as dmc
 from dash import dcc, html
 
 from ...icons import icon
-from ...plot_utils import placeholder_fig
+from ...plot_utils import MDS_EMPTY_TEXT, placeholder_fig
 from ..widgets import progress_block, stop_button
 
 
@@ -212,9 +212,7 @@ def _add_treespace_panel():
             # handler drive the figure content from there.
             dcc.Graph(
                 id="graph",
-                figure=placeholder_fig(
-                    "No MDS result selected. Compute an MDS in the Compute Distances tab."
-                ),
+                figure=placeholder_fig(MDS_EMPTY_TEXT),
                 style={"height": "calc(100vh - 320px)"},
                 # Hide Plotly's modebar — its toolbar overlaps the legend
                 # when many files are loaded, and the zoom/pan/export

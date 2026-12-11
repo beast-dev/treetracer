@@ -16,6 +16,9 @@ def retheme_figure(fig_dict, *, skip_invalid=False):
     return fig
 
 
+MDS_EMPTY_TEXT = "No MDS result selected. Compute an MDS in the Compute Distances tab."
+
+
 def placeholder_fig(text):
     """Empty figure with centered placeholder text. Used so the between-run
     Graph component can exist statically (giving selection callbacks a stable

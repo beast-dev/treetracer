@@ -7,12 +7,159 @@ from . import peartree_view
 import hmac
 import logging
 import os
+from pathlib import Path
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 from urllib.parse import urlencode
 from werkzeug.serving import make_server
+
+_detached_window_pids: set[int] = set()
+_TRANSIENT_CHILD_ENV = (
+    "TREETRACER_WORKER_MODE",
+    "TREETRACER_WORKER_PORT",
+    "TREETRACER_WORKER_TOKEN",
+    "_TREETRACER_PORT",
+    "_TREETRACER_AUTH_TOKEN",
+    "WERKZEUG_RUN_MAIN",
+    "WERKZEUG_SERVER_FD",
+)
+
+
+def _new_window_command(
+    executable: str | None = None,
+    platform: str | None = None,
+) -> tuple[list[str], bool]:
+    """Return ``(argv, wait_for_launcher)`` to spawn an independent instance."""
+    exe_str = executable or sys.executable
+    plat = platform or sys.platform
+    exe_path = Path(exe_str)
+
+    if plat == "darwin":
+        bundle_exe = exe_path.resolve()
+        if (
+            bundle_exe.parent.name == "MacOS"
+            and bundle_exe.parent.parent.name == "Contents"
+            and bundle_exe.parent.parent.parent.suffix == ".app"
+        ):
+            # Launch via LaunchServices so the new instance is owned by launchd
+            # (PID 1) and gets normal macOS activation / Dock behaviour.
+            return (
+                ["/usr/bin/open", "-n", str(bundle_exe.parent.parent.parent)],
+                True,
+            )
+
+    if exe_path.name in ("TreeTracer", "TreeTracer.exe"):
+        return [exe_str], False
+    # Keep sys.executable unresolved so virtualenv symlinks stay on sys.prefix.
+    return [exe_str, "-m", "treetracer"], False
+
+
+def _launch_new_window() -> int | None:
+    """Spawn a detached TreeTracer instance that survives closing this window."""
+    argv, wait_for_launcher = _new_window_command()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _TRANSIENT_CHILD_ENV
+    }
+    try:
+        if wait_for_launcher:
+            subprocess.run(
+                argv,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            return None
+        kwargs: dict = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = (
+                subprocess.CREATE_NEW_PROCESS_GROUP
+                | subprocess.DETACHED_PROCESS
+            )
+        else:
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **kwargs,
+        )
+        _detached_window_pids.add(proc.pid)
+        return proc.pid
+    except Exception as exc:
+        print(f"Failed to open new TreeTracer window: {exc}", file=sys.stderr)
+        return None
+
+
+def _order_macos_menu(main_menu) -> None:
+    """Place the custom File menu right after the app menu and bind Cmd+N."""
+    if main_menu is None:
+        return
+    file_item = None
+    for item in main_menu.itemArray():
+        submenu = item.submenu()
+        if item.title() == "File" or (submenu is not None and submenu.title() == "File"):
+            file_item = item
+            break
+    if file_item is None:
+        return
+    if main_menu.indexOfItem_(file_item) != 1:
+        main_menu.removeItem_(file_item)
+        main_menu.insertItem_atIndex_(file_item, 1)
+    submenu = file_item.submenu()
+    if submenu is not None:
+        for sub_item in submenu.itemArray():
+            if sub_item.title() == "New Window":
+                sub_item.setKeyEquivalent_("n")
+                break
+
+
+def _configure_macos_menu(window, app_menu) -> None:
+    """Schedule macOS menu reordering on the Cocoa main thread after boot."""
+    window.events.shown.wait(10)
+    try:
+        import AppKit
+        from PyObjCTools import AppHelper
+        from webview.platforms.cocoa import BrowserView
+    except Exception:
+        return
+
+    def _apply():
+        if BrowserView.current_menu is None:
+            BrowserView.current_menu = app_menu
+        _order_macos_menu(AppKit.NSApp.mainMenu())
+
+    AppHelper.callAfter(_apply)
+
+
+def _terminate_owned_children() -> None:
+    """Kill worker/helper children without touching detached sibling windows."""
+    import psutil
+
+    try:
+        parent = psutil.Process(os.getpid())
+        for child in parent.children(recursive=False):
+            if child.pid in _detached_window_pids:
+                continue
+            try:
+                descendants = child.children(recursive=True)
+            except psutil.NoSuchProcess:
+                descendants = []
+            for proc in (*descendants, child):
+                try:
+                    proc.kill()
+                except psutil.NoSuchProcess:
+                    pass
+    except Exception:
+        pass
 
 
 def _pick_browser_port(preferred: int = 8050) -> int:
@@ -227,14 +374,13 @@ def main():
             server_thread.start()
 
             def _kill_process_tree():
-                """Kill all child processes (subprocess workers, resource trackers) then exit.
+                """Kill owned child processes (workers, helpers) then exit.
 
                 ``os._exit(0)`` below is a HARD exit that bypasses every
                 Python finalizer — including ``atexit`` handlers. Anything
                 that needs cleanup on close (the tmp distmat directory, in
                 particular) must be torn down explicitly here.
                 """
-                import psutil
                 # Wipe the on-disk distmat tmpdir before the hard exit;
                 # the atexit handler registered in state._ensure_tmpdir
                 # would otherwise never run.
@@ -243,15 +389,7 @@ def main():
                     state._cleanup_tmpdir()
                 except Exception:
                     pass
-                try:
-                    parent = psutil.Process(os.getpid())
-                    for child in parent.children(recursive=True):
-                        try:
-                            child.kill()
-                        except psutil.NoSuchProcess:
-                            pass
-                except Exception:
-                    pass
+                _terminate_owned_children()
                 os._exit(0)
 
             def _on_closed():
@@ -296,7 +434,14 @@ def main():
             # leaves the app with no key window).
             peartree_view.peartree_api.set_main_window(window)
             window.events.closed += _on_closed
-            webview.start()
+            from webview.menu import Menu, MenuAction
+            app_menu = [
+                Menu("File", [MenuAction("New Window", _launch_new_window)]),
+            ]
+            if sys.platform == "darwin":
+                webview.start(_configure_macos_menu, (window, app_menu), menu=app_menu)
+            else:
+                webview.start(menu=app_menu)
 
     except Exception as e:
         print(f"ERROR: {e}", file=sys.stderr)
@@ -307,21 +452,12 @@ def main():
     # an unexpected exception during pywebview startup). Same tmpdir
     # cleanup rationale as ``_kill_process_tree`` — ``os._exit`` skips
     # atexit handlers.
-    import psutil
     try:
         from . import state
         state._cleanup_tmpdir()
     except Exception:
         pass
-    try:
-        parent = psutil.Process(os.getpid())
-        for child in parent.children(recursive=True):
-            try:
-                child.kill()
-            except psutil.NoSuchProcess:
-                pass
-    except Exception:
-        pass
+    _terminate_owned_children()
     os._exit(0)
 
 

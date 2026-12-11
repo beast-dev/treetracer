@@ -8,6 +8,7 @@ import types
 
 from flask import Flask
 
+from treetracer import app as app_mod
 from treetracer import state
 from treetracer.app import install_http_security
 from treetracer.peartree_view import PeartreeJSApi
@@ -231,3 +232,153 @@ def test_is_session_tmp_path_confines_to_active_tmpdir(tmp_path, monkeypatch):
     link = session_dir / "escape.progress"
     link.symlink_to(outside)
     assert state.is_session_tmp_path(str(link)) is False
+
+
+def test_new_window_command_handles_app_bundle_exe_and_venv(tmp_path):
+    app_exe = tmp_path / "TreeTracer.app" / "Contents" / "MacOS" / "TreeTracer"
+    app_exe.parent.mkdir(parents=True)
+    app_exe.write_text("", encoding="utf-8")
+
+    argv, wait = app_mod._new_window_command(str(app_exe), platform="darwin")
+    assert wait is True
+    assert argv == ["/usr/bin/open", "-n", str((tmp_path / "TreeTracer.app").resolve())]
+
+    argv, wait = app_mod._new_window_command(
+        "/opt/TreeTracer/TreeTracer.exe", platform="win32"
+    )
+    assert wait is False
+    assert argv == ["/opt/TreeTracer/TreeTracer.exe"]
+
+    # Virtualenv symlink must stay unresolved so the child keeps sys.prefix.
+    real_py = tmp_path / "base_python"
+    real_py.write_text("", encoding="utf-8")
+    venv_py = tmp_path / ".venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.symlink_to(real_py)
+
+    argv, wait = app_mod._new_window_command(str(venv_py), platform="darwin")
+    assert wait is False
+    assert argv == [str(venv_py), "-m", "treetracer"]
+
+
+def test_launch_new_window_strips_transient_env_and_spares_detached_on_exit(
+    monkeypatch,
+):
+    spawned = {}
+    monkeypatch.setenv("TREETRACER_WORKER_TOKEN", "secret")
+    monkeypatch.setenv("_TREETRACER_AUTH_TOKEN", "http-secret")
+    monkeypatch.setenv("WERKZEUG_RUN_MAIN", "true")
+    monkeypatch.setattr(app_mod, "_detached_window_pids", set())
+    monkeypatch.setattr(
+        app_mod,
+        "_new_window_command",
+        lambda: (["/venv/bin/python", "-m", "treetracer"], False),
+    )
+
+    class _FakePopen:
+        def __init__(self, argv, **kwargs):
+            spawned["argv"] = argv
+            spawned["env"] = kwargs["env"]
+            self.pid = 4242
+
+    monkeypatch.setattr(app_mod.subprocess, "Popen", _FakePopen)
+    pid = app_mod._launch_new_window()
+
+    assert pid == 4242
+    assert 4242 in app_mod._detached_window_pids
+    assert "TREETRACER_WORKER_TOKEN" not in spawned["env"]
+    assert "_TREETRACER_AUTH_TOKEN" not in spawned["env"]
+    assert "WERKZEUG_RUN_MAIN" not in spawned["env"]
+
+    # Closing the parent window must kill its worker tree, not the detached window.
+    killed = []
+
+    class _FakeProc:
+        def __init__(self, proc_pid, kids=()):
+            self.pid = proc_pid
+            self._kids = list(kids)
+
+        def children(self, recursive=False):
+            if not recursive:
+                return list(self._kids)
+            out = []
+            for k in self._kids:
+                out.append(k)
+                out.extend(k.children(recursive=True))
+            return out
+
+        def kill(self):
+            killed.append(self.pid)
+
+    worker_helper = _FakeProc(1002)
+    worker = _FakeProc(1001, kids=[worker_helper])
+    detached_worker = _FakeProc(4243)
+    detached_win = _FakeProc(4242, kids=[detached_worker])
+    parent = _FakeProc(1000, kids=[worker, detached_win])
+
+    import psutil
+
+    monkeypatch.setattr(psutil, "Process", lambda _pid: parent)
+    app_mod._terminate_owned_children()
+
+    assert killed == [1002, 1001]
+
+
+def test_order_macos_menu_moves_file_after_app_and_binds_cmd_n():
+    class _FakeMenu:
+        def __init__(self, title, items):
+            self._title = title
+            self._items = list(items)
+
+        def title(self):
+            return self._title
+
+        def itemArray(self):
+            return list(self._items)
+
+        def indexOfItem_(self, item):
+            return self._items.index(item)
+
+        def removeItem_(self, item):
+            self._items.remove(item)
+
+        def insertItem_atIndex_(self, item, index):
+            self._items.insert(index, item)
+
+    class _FakeMenuItem:
+        def __init__(self, title, submenu=None):
+            self._title = title
+            self._submenu = submenu
+            self.key = ""
+
+        def title(self):
+            return self._title
+
+        def submenu(self):
+            return self._submenu
+
+        def setKeyEquivalent_(self, key):
+            self.key = key
+
+    new_win = _FakeMenuItem("New Window")
+    file_sub = _FakeMenu("File", [new_win])
+    main = _FakeMenu(
+        "Main",
+        [
+            _FakeMenuItem("TreeTracer"),
+            _FakeMenuItem("Edit"),
+            _FakeMenuItem("View"),
+            _FakeMenuItem("File", file_sub),
+        ],
+    )
+
+    app_mod._order_macos_menu(main)
+
+    assert [i.title() for i in main.itemArray()] == [
+        "TreeTracer",
+        "File",
+        "Edit",
+        "View",
+    ]
+    assert new_win.key == "n"
+

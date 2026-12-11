@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import pickle
 import socket
 import sys
+import threading
+import time
 import types
 
 from flask import Flask
+import psutil
 
 from treetracer import app as app_mod
 from treetracer import state
@@ -23,31 +27,24 @@ from treetracer.worker_protocol import (
 def _secured_app(port: int = 51234, token: str = "secret-token-123") -> Flask:
     app = Flask(__name__)
     install_http_security(app, port=port, token=token)
-
-    @app.route("/")
-    def index():
-        return "ok"
-
-    @app.route("/_dash-update-component", methods=["POST"])
-    def dash_update():
-        return {"ok": True}
-
-    @app.route("/peartree/<uid>")
-    def peartree(uid):
-        return uid
-
+    app.add_url_rule("/", "index", lambda: "ok")
+    app.add_url_rule(
+        "/_dash-update-component",
+        "dash_update",
+        lambda: {"ok": True},
+        methods=["POST"],
+    )
+    app.add_url_rule("/peartree/<uid>", "peartree", lambda uid: uid)
     return app
 
 
 def test_http_security_requires_token_and_sets_port_scoped_cookie():
-    port = 51234
-    token = "session-secret-abc"
-    app = _secured_app(port=port, token=token)
-    client = app.test_client()
+    port, token = 51234, "session-secret-abc"
     host = f"127.0.0.1:{port}"
+    client = _secured_app(port=port, token=token).test_client()
 
     assert client.get("/", headers={"Host": host}).status_code == 403
-    assert client.get(f"/?token=wrong", headers={"Host": host}).status_code == 403
+    assert client.get("/?token=wrong", headers={"Host": host}).status_code == 403
     assert (
         client.post(
             f"/_dash-update-component?token={token}",
@@ -59,69 +56,50 @@ def test_http_security_requires_token_and_sets_port_scoped_cookie():
     resp = client.get(f"/?token={token}", headers={"Host": host})
     assert resp.status_code == 302
     assert resp.headers["Location"] == "/"
-    cookie_header = resp.headers["Set-Cookie"]
-    assert f"_treetracer_session_{port}={token}" in cookie_header
-    assert "HttpOnly" in cookie_header
-    assert "SameSite=Lax" in cookie_header
+    cookie = resp.headers["Set-Cookie"]
+    assert f"_treetracer_session_{port}={token}" in cookie
+    assert "HttpOnly" in cookie and "SameSite=Lax" in cookie
     assert resp.headers["X-Frame-Options"] == "SAMEORIGIN"
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
 
-    ok_get = client.get("/", headers={"Host": host})
-    assert ok_get.status_code == 200
-    assert ok_get.data == b"ok"
-
-    ok_post = client.post(
-        "/_dash-update-component",
-        headers={"Host": host, "Origin": f"http://{host}"},
+    assert client.get("/", headers={"Host": host}).data == b"ok"
+    assert (
+        client.post(
+            "/_dash-update-component",
+            headers={"Host": host, "Origin": f"http://{host}"},
+        ).status_code
+        == 200
     )
-    assert ok_post.status_code == 200
 
 
 def test_http_security_blocks_dns_rebinding_and_csrf():
-    port = 51235
-    token = "session-secret-def"
-    app = _secured_app(port=port, token=token)
-    client = app.test_client()
+    port, token = 51235, "session-secret-def"
     host = f"127.0.0.1:{port}"
-
+    client = _secured_app(port=port, token=token).test_client()
     assert client.get(f"/?token={token}", headers={"Host": host}).status_code == 302
 
-    # DNS rebinding: attacker Host header or mismatched port.
     assert client.get("/", headers={"Host": f"evil.example:{port}"}).status_code == 403
     assert client.get("/", headers={"Host": "127.0.0.1:9999"}).status_code == 403
-
-    # Cross-origin / sandboxed-iframe / cross-site fetch CSRF.
+    for bad_origin in ("https://evil.example", "null"):
+        assert (
+            client.post(
+                "/_dash-update-component",
+                headers={"Host": host, "Origin": bad_origin},
+            ).status_code
+            == 403
+        )
     assert (
-        client.post(
-            "/_dash-update-component",
-            headers={"Host": host, "Origin": "https://evil.example"},
-        ).status_code
-        == 403
-    )
-    assert (
-        client.post(
-            "/_dash-update-component",
-            headers={"Host": host, "Origin": "null"},
-        ).status_code
-        == 403
-    )
-    assert (
-        client.get(
-            "/",
-            headers={"Host": host, "Sec-Fetch-Site": "cross-site"},
-        ).status_code
+        client.get("/", headers={"Host": host, "Sec-Fetch-Site": "cross-site"}).status_code
         == 403
     )
 
 
 def test_http_security_preserves_query_params_and_blocks_open_redirect():
-    port = 51236
-    token = "session-secret-ghi"
-    app = _secured_app(port=port, token=token)
-    client = app.test_client()
+    port, token = 51236, "session-secret-ghi"
     host = f"127.0.0.1:{port}"
+    app = _secured_app(port=port, token=token)
 
-    resp = client.get(
+    resp = app.test_client().get(
         f"/peartree/abc?name=My+Tree&theme=dark&token={token}",
         headers={"Host": host},
     )
@@ -130,8 +108,7 @@ def test_http_security_preserves_query_params_and_blocks_open_redirect():
 
     # Protocol-relative paths (// or /\) must never produce an external redirect.
     for raw_path in ("//evil.example/", "/\\evil.example/"):
-        fresh_client = app.test_client()
-        evil = fresh_client.get(
+        evil = app.test_client().get(
             f"/?token={token}",
             headers={"Host": host},
             environ_overrides={"PATH_INFO": raw_path},
@@ -143,35 +120,25 @@ def test_http_security_preserves_query_params_and_blocks_open_redirect():
 def test_peartree_api_uses_configured_port_and_token(monkeypatch):
     captured = {}
 
-    class _FakeEvents:
-        closing = []
-        closed = []
-
-        def __init__(self):
-            self.closing = _FakeEvent()
-            self.closed = _FakeEvent()
-
-    class _FakeEvent:
+    class _Hook:
         def __iadd__(self, _fn):
             return self
 
-    class _FakeWindow:
-        def __init__(self):
-            self.events = _FakeEvents()
-
-    fake_webview = types.SimpleNamespace(
-        create_window=lambda title, url, **kwargs: (
-            captured.update({"title": title, "url": url, "kwargs": kwargs})
-            or _FakeWindow()
+    def _create_window(title, url, **kwargs):
+        captured["url"] = url
+        return types.SimpleNamespace(
+            events=types.SimpleNamespace(closing=_Hook(), closed=_Hook())
         )
-    )
-    monkeypatch.setitem(sys.modules, "webview", fake_webview)
 
+    monkeypatch.setitem(
+        sys.modules, "webview", types.SimpleNamespace(create_window=_create_window)
+    )
     api = PeartreeJSApi()
     api.set_server_connection(54321, "tok+123")
-    res = api.open_peartree("uid-1", name="tree A", theme="dark")
-
-    assert res == {"ok": True, "uid": "uid-1"}
+    assert api.open_peartree("uid-1", name="tree A", theme="dark") == {
+        "ok": True,
+        "uid": "uid-1",
+    }
     assert captured["url"] == (
         "http://127.0.0.1:54321/peartree/uid-1?name=tree%20A&theme=dark&token=tok%2B123"
     )
@@ -179,7 +146,6 @@ def test_peartree_api_uses_configured_port_and_token(monkeypatch):
 
 def test_worker_auth_handshake_accepts_valid_and_rejects_invalid(monkeypatch):
     token = "a" * 64
-
     parent, worker = socket.socketpair()
     try:
         send_auth_token(worker, token)
@@ -190,29 +156,19 @@ def test_worker_auth_handshake_accepts_valid_and_rejects_invalid(monkeypatch):
         parent.close()
         worker.close()
 
-    # Invalid token must be rejected without touching pickle.loads.
-    import pickle
-
-    def _forbid_unpickle(*_args, **_kwargs):
-        raise AssertionError("pickle.loads must not run before auth succeeds")
-
-    monkeypatch.setattr(pickle, "loads", _forbid_unpickle)
-    parent, rogue = socket.socketpair()
-    try:
-        rogue.sendall(b"b" * 64)
-        assert verify_auth_token(parent, token) is False
-    finally:
-        parent.close()
-        rogue.close()
-
-    # Truncated / immediate EOF is also rejected cleanly.
-    parent, rogue = socket.socketpair()
-    try:
-        rogue.sendall(b"short")
-        rogue.close()
-        assert verify_auth_token(parent, token) is False
-    finally:
-        parent.close()
+    monkeypatch.setattr(
+        pickle,
+        "loads",
+        lambda *_: (_ for _ in ()).throw(AssertionError("unpickle before auth")),
+    )
+    for payload in (b"b" * 64, b"short"):
+        parent, rogue = socket.socketpair()
+        try:
+            rogue.sendall(payload)
+            rogue.close()
+            assert verify_auth_token(parent, token) is False
+        finally:
+            parent.close()
 
 
 def test_is_session_tmp_path_confines_to_active_tmpdir(tmp_path, monkeypatch):
@@ -240,15 +196,13 @@ def test_new_window_command_handles_app_bundle_exe_and_venv(tmp_path):
     app_exe.parent.mkdir(parents=True)
     app_exe.write_text("", encoding="utf-8")
 
-    argv, wait = app_mod._new_window_command(str(app_exe), platform="darwin")
-    assert wait is True
-    assert argv == ["/usr/bin/open", "-n", str((tmp_path / "TreeTracer.app").resolve())]
-
-    argv, wait = app_mod._new_window_command(
-        "/opt/TreeTracer/TreeTracer.exe", platform="win32"
+    assert app_mod._new_window_command(str(app_exe), platform="darwin") == (
+        ["/usr/bin/open", "-n", str((tmp_path / "TreeTracer.app").resolve())],
+        True,
     )
-    assert wait is False
-    assert argv == ["/opt/TreeTracer/TreeTracer.exe"]
+    assert app_mod._new_window_command(
+        "/opt/TreeTracer/TreeTracer.exe", platform="win32"
+    ) == (["/opt/TreeTracer/TreeTracer.exe"], False)
 
     # Virtualenv symlink must stay unresolved so the child keeps sys.prefix.
     real_py = tmp_path / "base_python"
@@ -256,16 +210,16 @@ def test_new_window_command_handles_app_bundle_exe_and_venv(tmp_path):
     venv_py = tmp_path / ".venv" / "bin" / "python"
     venv_py.parent.mkdir(parents=True)
     venv_py.symlink_to(real_py)
+    assert app_mod._new_window_command(str(venv_py), platform="darwin") == (
+        [str(venv_py), "-m", "treetracer"],
+        False,
+    )
 
-    argv, wait = app_mod._new_window_command(str(venv_py), platform="darwin")
-    assert wait is False
-    assert argv == [str(venv_py), "-m", "treetracer"]
 
-
-def test_launch_new_window_strips_transient_env_and_spares_detached_on_exit(
-    monkeypatch,
-):
+def test_launch_new_window_strips_env_spares_detached_and_reaps(monkeypatch):
     spawned = {}
+    release_child = threading.Event()
+    reaped = threading.Event()
     monkeypatch.setenv("TREETRACER_WORKER_TOKEN", "secret")
     monkeypatch.setenv("_TREETRACER_AUTH_TOKEN", "http-secret")
     monkeypatch.setenv("WERKZEUG_RUN_MAIN", "true")
@@ -278,108 +232,82 @@ def test_launch_new_window_strips_transient_env_and_spares_detached_on_exit(
 
     class _FakePopen:
         def __init__(self, argv, **kwargs):
-            spawned["argv"] = argv
-            spawned["env"] = kwargs["env"]
+            spawned.update(argv=argv, env=kwargs["env"])
             self.pid = 4242
 
+        def wait(self):
+            release_child.wait(5)
+            reaped.set()
+            return 0
+
     monkeypatch.setattr(app_mod.subprocess, "Popen", _FakePopen)
-    pid = app_mod._launch_new_window()
-
-    assert pid == 4242
+    assert app_mod._launch_new_window() == 4242
     assert 4242 in app_mod._detached_window_pids
-    assert "TREETRACER_WORKER_TOKEN" not in spawned["env"]
-    assert "_TREETRACER_AUTH_TOKEN" not in spawned["env"]
-    assert "WERKZEUG_RUN_MAIN" not in spawned["env"]
+    assert {
+        "TREETRACER_WORKER_TOKEN",
+        "_TREETRACER_AUTH_TOKEN",
+        "WERKZEUG_RUN_MAIN",
+    }.isdisjoint(spawned["env"])
 
-    # Closing the parent window must kill its worker tree, not the detached window.
     killed = []
 
-    class _FakeProc:
-        def __init__(self, proc_pid, kids=()):
-            self.pid = proc_pid
-            self._kids = list(kids)
-
-        def children(self, recursive=False):
+    def _proc(pid, kids=()):
+        def _children(recursive=False):
             if not recursive:
-                return list(self._kids)
-            out = []
-            for k in self._kids:
-                out.append(k)
-                out.extend(k.children(recursive=True))
-            return out
+                return list(kids)
+            return [p for k in kids for p in (k, *k.children(recursive=True))]
 
-        def kill(self):
-            killed.append(self.pid)
+        return types.SimpleNamespace(
+            pid=pid, children=_children, kill=lambda: killed.append(pid)
+        )
 
-    worker_helper = _FakeProc(1002)
-    worker = _FakeProc(1001, kids=[worker_helper])
-    detached_worker = _FakeProc(4243)
-    detached_win = _FakeProc(4242, kids=[detached_worker])
-    parent = _FakeProc(1000, kids=[worker, detached_win])
-
-    import psutil
-
+    parent = _proc(1000, [_proc(1001, [_proc(1002)]), _proc(4242, [_proc(4243)])])
     monkeypatch.setattr(psutil, "Process", lambda _pid: parent)
     app_mod._terminate_owned_children()
-
     assert killed == [1002, 1001]
+
+    # Once the detached child exits, its PID is reaped from the tracking set.
+    release_child.set()
+    assert reaped.wait(2)
+    for _ in range(100):
+        if 4242 not in app_mod._detached_window_pids:
+            break
+        time.sleep(0.01)
+    assert 4242 not in app_mod._detached_window_pids
 
 
 def test_order_macos_menu_moves_file_after_app_and_binds_cmd_n():
-    class _FakeMenu:
-        def __init__(self, title, items):
-            self._title = title
-            self._items = list(items)
+    def _item(title, submenu=None):
+        box = {"key": ""}
+        obj = types.SimpleNamespace(
+            title=lambda: title,
+            submenu=lambda: submenu,
+            setKeyEquivalent_=lambda k: box.__setitem__("key", k),
+            key=lambda: box["key"],
+        )
+        return obj
 
-        def title(self):
-            return self._title
+    def _menu(title, items):
+        items = list(items)
+        return types.SimpleNamespace(
+            title=lambda: title,
+            itemArray=lambda: list(items),
+            indexOfItem_=items.index,
+            removeItem_=items.remove,
+            insertItem_atIndex_=lambda it, idx: items.insert(idx, it),
+        )
 
-        def itemArray(self):
-            return list(self._items)
-
-        def indexOfItem_(self, item):
-            return self._items.index(item)
-
-        def removeItem_(self, item):
-            self._items.remove(item)
-
-        def insertItem_atIndex_(self, item, index):
-            self._items.insert(index, item)
-
-    class _FakeMenuItem:
-        def __init__(self, title, submenu=None):
-            self._title = title
-            self._submenu = submenu
-            self.key = ""
-
-        def title(self):
-            return self._title
-
-        def submenu(self):
-            return self._submenu
-
-        def setKeyEquivalent_(self, key):
-            self.key = key
-
-    new_win = _FakeMenuItem("New Window")
-    file_sub = _FakeMenu("File", [new_win])
-    main = _FakeMenu(
+    new_win = _item("New Window")
+    main = _menu(
         "Main",
         [
-            _FakeMenuItem("TreeTracer"),
-            _FakeMenuItem("Edit"),
-            _FakeMenuItem("View"),
-            _FakeMenuItem("File", file_sub),
+            _item("TreeTracer"),
+            _item("Edit"),
+            _item("View"),
+            _item("File", _menu("File", [new_win])),
         ],
     )
-
     app_mod._order_macos_menu(main)
 
-    assert [i.title() for i in main.itemArray()] == [
-        "TreeTracer",
-        "File",
-        "Edit",
-        "View",
-    ]
-    assert new_win.key == "n"
-
+    assert [i.title() for i in main.itemArray()] == ["TreeTracer", "File", "Edit", "View"]
+    assert new_win.key() == "n"

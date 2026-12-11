@@ -93,6 +93,18 @@ def _launch_new_window() -> int | None:
             **kwargs,
         )
         _detached_window_pids.add(proc.pid)
+
+        def _reap(child=proc) -> None:
+            try:
+                child.wait()
+            finally:
+                _detached_window_pids.discard(child.pid)
+
+        threading.Thread(
+            target=_reap,
+            name="treetracer-window-reaper",
+            daemon=True,
+        ).start()
         return proc.pid
     except Exception as exc:
         print(f"Failed to open new TreeTracer window: {exc}", file=sys.stderr)
@@ -124,7 +136,8 @@ def _order_macos_menu(main_menu) -> None:
 
 def _configure_macos_menu(window, app_menu) -> None:
     """Schedule macOS menu reordering on the Cocoa main thread after boot."""
-    window.events.shown.wait(10)
+    if not window.events.shown.wait(30):
+        return
     try:
         import AppKit
         from PyObjCTools import AppHelper
@@ -160,6 +173,17 @@ def _terminate_owned_children() -> None:
                     pass
     except Exception:
         pass
+
+
+def _hard_exit(*_) -> None:
+    """Wipe session tmpdir, kill owned children, and exit past atexit hooks."""
+    try:
+        from . import state
+        state._cleanup_tmpdir()
+    except Exception:
+        pass
+    _terminate_owned_children()
+    os._exit(0)
 
 
 def _pick_browser_port(preferred: int = 8050) -> int:
@@ -373,45 +397,13 @@ def main():
             )
             server_thread.start()
 
-            def _kill_process_tree():
-                """Kill owned child processes (workers, helpers) then exit.
-
-                ``os._exit(0)`` below is a HARD exit that bypasses every
-                Python finalizer — including ``atexit`` handlers. Anything
-                that needs cleanup on close (the tmp distmat directory, in
-                particular) must be torn down explicitly here.
-                """
-                # Wipe the on-disk distmat tmpdir before the hard exit;
-                # the atexit handler registered in state._ensure_tmpdir
-                # would otherwise never run.
-                try:
-                    from . import state
-                    state._cleanup_tmpdir()
-                except Exception:
-                    pass
-                _terminate_owned_children()
-                os._exit(0)
-
-            def _on_closed():
-                _kill_process_tree()
-
-            # Catch SIGTERM / SIGINT so the tmpdir is wiped on:
-            #   * macOS "Force Quit" from the dock (sends SIGTERM)
-            #   * Ctrl-C in dev mode (sends SIGINT)
-            # The window-close event already routes through _on_closed
-            # → _kill_process_tree above, but those signal paths bypass
-            # pywebview's closed-event entirely. Without explicit
-            # handlers they'd hard-exit and leak the tmpdir again.
+            # Catch SIGTERM / SIGINT (macOS Force Quit, Ctrl-C) so the tmpdir
+            # is wiped even when pywebview's closed event is bypassed.
             import signal
-            def _on_signal(signum, _frame):
-                _kill_process_tree()
             try:
-                signal.signal(signal.SIGTERM, _on_signal)
-                signal.signal(signal.SIGINT, _on_signal)
+                signal.signal(signal.SIGTERM, _hard_exit)
+                signal.signal(signal.SIGINT, _hard_exit)
             except (ValueError, AttributeError):
-                # signal.signal only works on the main thread; on some
-                # platforms SIGTERM may not be supported. In either
-                # case fall back to the existing _on_closed path.
                 pass
 
             # Expose the peartree JS API on this window so the View-consensus-tree
@@ -433,7 +425,7 @@ def main():
             # it when a peartree sibling window closes (Cocoa otherwise
             # leaves the app with no key window).
             peartree_view.peartree_api.set_main_window(window)
-            window.events.closed += _on_closed
+            window.events.closed += _hard_exit
             from webview.menu import Menu, MenuAction
             app_menu = [
                 Menu("File", [MenuAction("New Window", _launch_new_window)]),
@@ -448,17 +440,7 @@ def main():
         import traceback
         traceback.print_exc(file=sys.stderr)
 
-    # Fallback (reached when the try block above falls through, e.g.
-    # an unexpected exception during pywebview startup). Same tmpdir
-    # cleanup rationale as ``_kill_process_tree`` — ``os._exit`` skips
-    # atexit handlers.
-    try:
-        from . import state
-        state._cleanup_tmpdir()
-    except Exception:
-        pass
-    _terminate_owned_children()
-    os._exit(0)
+    _hard_exit()
 
 
 if __name__ == "__main__":

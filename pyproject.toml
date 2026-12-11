@@ -114,10 +114,9 @@ requires = [
 # here makes the contract obvious and survives any future env-marker drift.
 [tool.briefcase.app.treetracer.macOS]
 universal_build = false   # arch-specific build; cross-compile via CI matrix
-# Bumped from the briefcase default (11.0) because scipy ≥1.17 only
-# ships ``macosx_12_0_arm64`` and ``macosx_14_0_arm64`` wheels. macOS 11
-# is end-of-life anyway (Apple dropped security updates in 2024).
-min_os_version = "12.0"
+# Target macOS 14 (Sonoma) so pip picks ``macosx_14_0`` NumPy/SciPy wheels
+# linked against Apple Accelerate instead of bundling ~46 MB of OpenBLAS.
+min_os_version = "14.0"
 requires = [
     "pyobjc-framework-Cocoa",
     "pyobjc-framework-WebKit",

@@ -9,7 +9,7 @@ from ..db.tree_service import get_tree_service
 from ..state import (load_distmat, get_distmat_index, next_distmat_name,
                       get_distmat_path, register_distmat, get_distmat_file_path,
                       get_distmat_names, store_mds_result,
-                      get_mds_results_index)
+                      get_mds_results_index, is_session_tmp_path)
 from ..ui.widgets import computing_banner
 from ._helpers import _save_file_dialog, extract_group
 from .._worker_log import log as _wlog
@@ -402,7 +402,7 @@ def register_compute_callbacks():
             import contextlib
             from pathlib import Path
             for progress_path in (rf_progress_path, mds_progress_path):
-                if progress_path:
+                if progress_path and is_session_tmp_path(progress_path):
                     with contextlib.suppress(OSError):
                         Path(progress_path).unlink()
             add_log("Compute cancelled by user — worker subprocess killed.",

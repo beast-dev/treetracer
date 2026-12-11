@@ -128,15 +128,16 @@ def test_http_security_preserves_query_params_and_blocks_open_redirect():
     assert resp.status_code == 302
     assert resp.headers["Location"] == "/peartree/abc?name=My+Tree&theme=dark"
 
-    # Protocol-relative path must never produce a //evil.example redirect.
-    fresh_client = app.test_client()
-    evil = fresh_client.get(
-        f"/?token={token}",
-        headers={"Host": host},
-        environ_overrides={"PATH_INFO": "//evil.example/"},
-    )
-    assert evil.status_code == 302
-    assert evil.headers["Location"] == "/evil.example/"
+    # Protocol-relative paths (// or /\) must never produce an external redirect.
+    for raw_path in ("//evil.example/", "/\\evil.example/"):
+        fresh_client = app.test_client()
+        evil = fresh_client.get(
+            f"/?token={token}",
+            headers={"Host": host},
+            environ_overrides={"PATH_INFO": raw_path},
+        )
+        assert evil.status_code == 302
+        assert evil.headers["Location"] == "/evil.example/"
 
 
 def test_peartree_api_uses_configured_port_and_token(monkeypatch):

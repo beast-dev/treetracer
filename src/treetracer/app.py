@@ -205,7 +205,7 @@ def install_http_security(server, *, port: int, token: str) -> None:
         if request.method in ("GET", "HEAD") and hmac.compare_digest(
             request.args.get("token", ""), token
         ):
-            clean_path = "/" + request.path.lstrip("/")
+            clean_path = "/" + request.path.lstrip("/\\")
             remaining = [
                 (k, v)
                 for k, v in request.args.items(multi=True)

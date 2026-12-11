@@ -10,6 +10,7 @@ import dash_mantine_components as dmc
 from dash import dcc, html
 
 from ...icons import icon
+from ...plot_utils import tanglegram_placeholder_fig
 
 
 def _range_slider_wrap(wrap_id, title, *, hidden=False, **slider_kwargs):
@@ -285,28 +286,7 @@ def _add_clade_freq_panel():
             dcc.Loading(
                 dcc.Graph(
                     id="clade-freq-tanglegram",
-                    figure={
-                        "data": [],
-                        "layout": {
-                            "height": 200,
-                            "xaxis": {"visible": False},
-                            "yaxis": {"visible": False},
-                            "plot_bgcolor": "rgba(0,0,0,0)",
-                            "paper_bgcolor": "rgba(0,0,0,0)",
-                            "margin": {"l": 0, "r": 0, "t": 0, "b": 0},
-                            "annotations": [{
-                                "text": "Select two consensus trees and click "
-                                        "<b>Compare Clade Frequencies</b>,"
-                                        " then click a dot in the scatter "
-                                        "above to draw the tanglegram.",
-                                "xref": "paper", "yref": "paper",
-                                "x": 0.5, "y": 0.5,
-                                "showarrow": False,
-                                "font": {"size": 13, "color": "#888"},
-                                "align": "center",
-                            }],
-                        },
-                    },
+                    figure=tanglegram_placeholder_fig(),
                     config={"displayModeBar": False},
                     style={"width": "100%"},
                 ),

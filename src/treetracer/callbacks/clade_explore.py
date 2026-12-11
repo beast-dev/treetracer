@@ -759,34 +759,6 @@ def _tanglegram_height(px_per_tip, max_y):
     return max(300, min(natural, cap))
 
 
-def _tanglegram_placeholder_fig():
-    """The empty-state figure that lives in the tanglegram panel
-    before any Compare+click has happened — also restored when the
-    user clears all data."""
-    return {
-        "data": [],
-        "layout": {
-            "height": 200,
-            "xaxis": {"visible": False},
-            "yaxis": {"visible": False},
-            "plot_bgcolor": "rgba(0,0,0,0)",
-            "paper_bgcolor": "rgba(0,0,0,0)",
-            "margin": {"l": 0, "r": 0, "t": 0, "b": 0},
-            "annotations": [{
-                "text": "Select two consensus trees and click "
-                        "<b>Compare Clade Frequencies</b>,"
-                        " then click a dot in the scatter "
-                        "above to draw the tanglegram.",
-                "xref": "paper", "yref": "paper",
-                "x": 0.5, "y": 0.5,
-                "showarrow": False,
-                "font": {"size": 13, "color": "#888"},
-                "align": "center",
-            }],
-        },
-    }
-
-
 def clear_clade_freq_caches():
     """Drop every per-session cache used by the Clade Frequency
     Comparison feature.

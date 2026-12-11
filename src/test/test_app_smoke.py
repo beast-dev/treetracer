@@ -437,7 +437,7 @@ def test_theme_get_template_returns_valid_template():
     """The theme module is read every figure build; a non-string here
     would break Plotly's ``template=`` kwarg."""
     import plotly.graph_objects as go
-    from treetracer.callbacks.clade_explore import _tanglegram_placeholder_fig
+    from treetracer.plot_utils import tanglegram_placeholder_fig
     from treetracer.theme import DARK_TEMPLATE, get_template
 
     t = get_template()
@@ -447,6 +447,6 @@ def test_theme_get_template_returns_valid_template():
     assert dark_layout["paper_bgcolor"] == "#242424"
     assert dark_layout["plot_bgcolor"] == "#242424"
 
-    ph = _tanglegram_placeholder_fig()["layout"]
+    ph = tanglegram_placeholder_fig()["layout"]
     assert ph["paper_bgcolor"] == "rgba(0,0,0,0)"
     assert ph["plot_bgcolor"] == "rgba(0,0,0,0)"

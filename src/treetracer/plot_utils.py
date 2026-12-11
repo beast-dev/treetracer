@@ -44,6 +44,32 @@ def placeholder_fig(text):
     }
 
 
+def tanglegram_placeholder_fig():
+    """Empty-state figure for the tanglegram before Compare+click and after Clear Data."""
+    return {
+        "data": [],
+        "layout": {
+            "height": 200,
+            "xaxis": {"visible": False},
+            "yaxis": {"visible": False},
+            "plot_bgcolor": "rgba(0,0,0,0)",
+            "paper_bgcolor": "rgba(0,0,0,0)",
+            "margin": {"l": 0, "r": 0, "t": 0, "b": 0},
+            "annotations": [{
+                "text": "Select two consensus trees and click "
+                        "<b>Compare Clade Frequencies</b>,"
+                        " then click a dot in the scatter "
+                        "above to draw the tanglegram.",
+                "xref": "paper", "yref": "paper",
+                "x": 0.5, "y": 0.5,
+                "showarrow": False,
+                "font": {"size": 13, "color": "#888"},
+                "align": "center",
+            }],
+        },
+    }
+
+
 # Number of slices each group's points are split into before being added to
 # the 2D panels. With N groups and K chunks, the marker traces are added in
 # chunk-index order — chunk 0 of all groups, then chunk 1 of all groups, etc.

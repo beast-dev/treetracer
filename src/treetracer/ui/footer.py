@@ -36,7 +36,7 @@ def add_footer():
                             html.Div(
                                 id="log-content",
                                 style={
-                                    "fontFamily": "monospace",
+                                    "fontFamily": "var(--mantine-font-family-monospace)",
                                     "fontSize": "12px",
                                     "padding": "8px",
                                     "backgroundColor": "#1a1b1e",

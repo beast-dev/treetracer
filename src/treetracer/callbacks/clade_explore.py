@@ -714,7 +714,7 @@ def _tanglegram_tip_title_children(taxon, tip_row):
             variant="light",
             size="md",
             style={
-                "fontFamily": "monospace",
+                "fontFamily": "var(--mantine-font-family-monospace)",
                 "textTransform": "none",
                 "verticalAlign": "middle",
             },
@@ -1158,7 +1158,7 @@ def _tip_detail_footer(selected_row: dict[str, Any] | None):
                             html.Strong("Selected: "),
                             html.Span(
                                 selected_row["taxon"],
-                                style={"fontFamily": "monospace", "fontWeight": 600, "color": "#e63946"},
+                                style={"fontFamily": "var(--mantine-font-family-monospace)", "fontWeight": 600, "color": "#e63946"},
                             ),
                         ]
                     ),

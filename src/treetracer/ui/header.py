@@ -6,21 +6,21 @@ from ..icons import icon
 
 
 def add_header():
-    logo_path = "assets/treetracer-icon.png"
+    logo_path = "assets/treetracer-icon.svg"
     return dmc.AppShellHeader(
         dmc.Group(
             [
                 dmc.Tooltip(
                     dmc.ActionIcon(
-                        icon("tabler:layout-sidebar-left-collapse", size=28),
+                        icon("tabler:layout-sidebar-left-collapse", size=20),
                         id="sidebar-toggle",
                         variant="subtle",
-                        size="xl",
+                        size="lg",
                     ),
                     label="Toggle Sidebar",
                 ),
-                dmc.Image(src=logo_path, w=50, fit="contain"),
-                dmc.Title("TreeTracer", c="blue"),
+                dmc.Image(src=logo_path, w=34, fit="contain"),
+                dmc.Title("TreeTracer", order=3, c="blue"),
                 dmc.Space(style={"flex": 1}),
                 dmc.Tooltip(
                     dmc.ActionIcon(

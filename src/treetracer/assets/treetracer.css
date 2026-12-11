@@ -95,7 +95,7 @@
 }
 
 .tt-consensus-tree-name-text {
-  font-family: monospace;
+  font-family: var(--mantine-font-family-monospace);
 }
 
 .tt-consensus-tree-name-col {
@@ -329,7 +329,7 @@
 
 .tt-tip-taxon-text {
   display: block;
-  font-family: monospace;
+  font-family: var(--mantine-font-family-monospace);
   font-size: 11.5px;
 }
 

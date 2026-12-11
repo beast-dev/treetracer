@@ -43,7 +43,7 @@ def _export_svg_button(button_id):
             variant="light",
             size="xs",
             disabled=True,
-            leftSection=icon("tabler:download", size=20),
+            leftSection=icon("tabler:download", size=14),
             **{"aria-label": "Export SVG"},
         ),
         label="Export SVG",

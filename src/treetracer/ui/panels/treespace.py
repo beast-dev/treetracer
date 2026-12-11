@@ -175,7 +175,7 @@ def _add_treespace_panel():
                         html.Span("Export", className="tt-analysis-action-text"),
                         id="treespace-export-pdf",
                         variant="light", size="xs",
-                        leftSection=icon("tabler:download", size=20),
+                        leftSection=icon("tabler:download", size=14),
                         className="tt-analysis-collapse-button",
                         classNames={
                             "inner": "tt-analysis-action-inner",

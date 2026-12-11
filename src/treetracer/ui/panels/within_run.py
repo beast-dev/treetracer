@@ -109,7 +109,7 @@ def _add_within_run_panel():
                     styles={"input": {"height": "28px"}},
                 ),
                 dmc.ActionIcon(
-                    icon("tabler:player-play-filled", size=20),
+                    icon("tabler:player-play-filled", size=16),
                     id="within-run-play-button",
                     variant="filled", color="blue", size="md",
                 ),
@@ -188,7 +188,7 @@ def _add_within_run_panel():
                         html.Span("Export", className="tt-analysis-action-text"),
                         id="within-run-export-pdf",
                         variant="light", size="xs",
-                        leftSection=icon("tabler:download", size=20),
+                        leftSection=icon("tabler:download", size=14),
                         className="tt-analysis-collapse-button",
                         classNames={
                             "inner": "tt-analysis-action-inner",

@@ -1,11 +1,92 @@
 import dash_mantine_components as dmc
 from dash import Dash
+from flask import abort, redirect, request
 from .ui import add_header, add_navbar, add_main_body, add_footer
 from .callbacks import register_callbacks
 from . import peartree_view
-import sys
+import hmac
 import logging
+import os
+import secrets
+import socket
+import sys
 import threading
+from urllib.parse import urlencode
+from werkzeug.serving import make_server
+
+
+def _pick_browser_port(preferred: int = 8050) -> int:
+    """Return *preferred* if free on loopback, else an OS-assigned free port."""
+    for candidate in (preferred, 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", candidate))
+            except OSError:
+                continue
+            return int(probe.getsockname()[1])
+    raise RuntimeError("unable to bind any local loopback port")
+
+
+def install_http_security(server, *, port: int, token: str) -> None:
+    """Enforce loopback Host/Origin checks and per-launch token auth on *server*.
+
+    Uses a port-scoped ``HttpOnly; SameSite=Lax`` cookie so multiple concurrent
+    TreeTracer windows on ``127.0.0.1`` never overwrite each other's session.
+    """
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+    cookie_name = f"_treetracer_session_{port}"
+
+    @server.before_request
+    def _enforce_local_security():
+        if (request.host or "").lower() not in allowed_hosts:
+            abort(403)
+
+        origin = request.headers.get("Origin")
+        if origin is not None and origin.lower() not in allowed_origins:
+            abort(403)
+
+        if request.headers.get("Sec-Fetch-Site") == "cross-site":
+            abort(403)
+
+        if (
+            hmac.compare_digest(request.cookies.get(cookie_name, ""), token)
+            and "token" not in request.args
+        ):
+            return None
+
+        if request.method in ("GET", "HEAD") and hmac.compare_digest(
+            request.args.get("token", ""), token
+        ):
+            clean_path = "/" + request.path.lstrip("/")
+            remaining = [
+                (k, v)
+                for k, v in request.args.items(multi=True)
+                if k != "token"
+            ]
+            target = (
+                f"{clean_path}?{urlencode(remaining)}"
+                if remaining
+                else clean_path
+            )
+            resp = redirect(target, code=302)
+            resp.set_cookie(
+                cookie_name,
+                token,
+                httponly=True,
+                samesite="Lax",
+                path="/",
+            )
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        abort(403)
+
+    @server.after_request
+    def _set_security_headers(response):
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
 
 
 def create_dash_app():
@@ -71,7 +152,6 @@ def main():
         from . import NUM_THREADS
         from .logger import add_log
         from .callbacks import persistent_worker
-        import os
         cpu_total = os.cpu_count() or 0
         add_log(
             f"Compute threads capped at {NUM_THREADS} of {cpu_total} cores. "
@@ -95,8 +175,21 @@ def main():
 
         if browser_mode:
             import webbrowser
-            threading.Timer(1.0, lambda: webbrowser.open_new("http://127.0.0.1:8050/")).start()
-            app.run(debug=True, host="127.0.0.1", port=8050)
+            if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+                port = int(os.environ["_TREETRACER_PORT"])
+                auth_token = os.environ.pop("_TREETRACER_AUTH_TOKEN")
+            else:
+                port = _pick_browser_port(8050)
+                auth_token = secrets.token_urlsafe(32)
+                os.environ["_TREETRACER_PORT"] = str(port)
+                os.environ["_TREETRACER_AUTH_TOKEN"] = auth_token
+            install_http_security(app.server, port=port, token=auth_token)
+            peartree_view.peartree_api.set_server_connection(port, auth_token)
+            if os.environ.get("WERKZEUG_RUN_MAIN") != "true":
+                url = f"http://127.0.0.1:{port}/?token={auth_token}"
+                print(f"TreeTracer browser URL: {url}", flush=True)
+                threading.Timer(1.0, lambda: webbrowser.open_new(url)).start()
+            app.run(debug=True, host="127.0.0.1", port=port)
         else:
             import webview
 
@@ -118,21 +211,20 @@ def main():
             # Suppress Flask's per-request logging
             logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
+            auth_token = secrets.token_urlsafe(32)
+            # Bind atomically on port 0 so concurrent instances never collide
+            # and no local process can race the port before Flask binds.
+            httpd = make_server("127.0.0.1", 0, app.server, threaded=True)
+            port = httpd.server_port
+            install_http_security(app.server, port=port, token=auth_token)
+            peartree_view.peartree_api.set_server_connection(port, auth_token)
+
             server_thread = threading.Thread(
-                target=lambda: app.run(host="127.0.0.1", port=8050, debug=False),
+                target=httpd.serve_forever,
+                name="treetracer-http-server",
                 daemon=True,
             )
             server_thread.start()
-
-            # Wait for server to be ready
-            import time
-            import urllib.request
-            for _ in range(30):
-                try:
-                    urllib.request.urlopen("http://127.0.0.1:8050/", timeout=1)
-                    break
-                except Exception:
-                    time.sleep(0.5)
 
             def _kill_process_tree():
                 """Kill all child processes (subprocess workers, resource trackers) then exit.
@@ -142,7 +234,6 @@ def main():
                 that needs cleanup on close (the tmp distmat directory, in
                 particular) must be torn down explicitly here.
                 """
-                import os
                 import psutil
                 # Wipe the on-disk distmat tmpdir before the hard exit;
                 # the atexit handler registered in state._ensure_tmpdir
@@ -190,7 +281,7 @@ def main():
             # ``window.pywebview.api.open_peartree(uid, name)`` instead of
             # bouncing out to the system browser.
             window = webview.create_window(
-                "TreeTracer", "http://127.0.0.1:8050/",
+                "TreeTracer", f"http://127.0.0.1:{port}/?token={auth_token}",
                 width=1600, height=900,
                 # Floor the window size so the user can't shrink it to
                 # the point the navbar + plots get squeezed/distorted.
@@ -216,7 +307,6 @@ def main():
     # an unexpected exception during pywebview startup). Same tmpdir
     # cleanup rationale as ``_kill_process_tree`` — ``os._exit`` skips
     # atexit handlers.
-    import os
     import psutil
     try:
         from . import state

@@ -47,7 +47,7 @@ def _add_treespace_panel():
                                     data=[], value=None, size="xs",
                                     style={"width": "100%"},
                                 ),
-                                style={"width": "300px", "flexShrink": 0, "flexGrow": 0},
+                                style={"flex": "1 1 220px", "minWidth": "160px", "maxWidth": "300px"},
                             ),
                             html.Div(
                                 dmc.Select(label="X", id="dim-x-select",
@@ -67,7 +67,7 @@ def _add_treespace_panel():
                                            style={"width": "100%"}),
                                 style={"width": "100px", "flexShrink": 0, "flexGrow": 0},
                             ),
-                        ], align="flex-end", gap="md", wrap="nowrap"),
+                        ], align="flex-end", gap="md", wrap="wrap"),
                         dmc.Group(
                             [
                                 html.Div(id="treespace-info"),
@@ -79,7 +79,7 @@ def _add_treespace_panel():
                     ],
                     gap="xs",
                 ),
-                withBorder=True, p="sm", radius="sm", shadow="xs",
+                withBorder=True, p="sm", radius="sm",
                 style={"width": "100%"},
             ),
 
@@ -98,7 +98,7 @@ def _add_treespace_panel():
                         step=1, size="xs",
                         styles={"markLabel": {"fontSize": "10px"}},
                     ),
-                ], style={"width": "420px", "alignSelf": "center"}),
+                ], style={"flex": "1 1 200px", "minWidth": "140px", "maxWidth": "420px", "alignSelf": "center"}),
                 dmc.Checkbox(label="Lines", id="show-lines-checkbox",
                              checked=True, size="xs"),
                 # No "Plot" button — the multiplot auto-rebuilds on
@@ -185,7 +185,7 @@ def _add_treespace_panel():
                     ),
                     label="Export SVG",
                 ),
-            ], align="center", gap="sm", wrap="nowrap",
+            ], align="center", gap="sm", wrap="wrap",
                 id="treespace-controls-paper",
                 className="tt-analysis-controls",
                 style={"display": "none"}),

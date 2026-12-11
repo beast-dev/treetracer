@@ -372,7 +372,7 @@ def _highlight_overlay_trace(
     tips_by_name,
     highlight,
     *,
-    color="#e63946",
+    color,
     size=8,
     extra="",
     also_tips=None,
@@ -404,7 +404,7 @@ def _connector_overlay_trace(
     tips2,
     highlight,
     *,
-    color="rgba(230,57,70,0.7)",
+    color,
     width=1.5,
     extra="",
 ):

@@ -444,8 +444,8 @@ def test_theme_get_template_returns_valid_template():
     assert isinstance(t, str) and t, t
 
     dark_layout = go.Figure(layout=dict(template=DARK_TEMPLATE)).to_dict()["layout"]["template"]["layout"]
-    assert dark_layout["paper_bgcolor"] == "rgba(0,0,0,0)"
-    assert dark_layout["plot_bgcolor"] == "rgba(0,0,0,0)"
+    assert dark_layout["paper_bgcolor"] == "#242424"
+    assert dark_layout["plot_bgcolor"] == "#242424"
 
     ph = _tanglegram_placeholder_fig()["layout"]
     assert ph["paper_bgcolor"] == "rgba(0,0,0,0)"

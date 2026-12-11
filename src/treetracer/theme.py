@@ -15,17 +15,18 @@ Usage in callbacks:
 import plotly.graph_objects as go
 import plotly.io as pio
 
-# Transparent canvas so dark Plotly figures blend with Mantine cards instead
-# of cutting out plotly_dark's near-black #111111 rectangle; 3D scene walls
-# keep Mantine dark.8 (#1a1b1e) for subtle depth.
+# Mantine dark.7 (#242424) canvas blends with dark cards/body instead of
+# cutting out plotly_dark's #111111 rectangle while keeping exported dark SVGs
+# readable on light viewers; 3D scene walls use Mantine dark.8 (#1f1f1f) for
+# subtle depth.
 pio.templates["treetracer_dark"] = go.layout.Template(
     layout=dict(
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="#242424",
+        plot_bgcolor="#242424",
         scene=dict(
-            xaxis=dict(backgroundcolor="#1a1b1e"),
-            yaxis=dict(backgroundcolor="#1a1b1e"),
-            zaxis=dict(backgroundcolor="#1a1b1e"),
+            xaxis=dict(backgroundcolor="#1f1f1f"),
+            yaxis=dict(backgroundcolor="#1f1f1f"),
+            zaxis=dict(backgroundcolor="#1f1f1f"),
         ),
     )
 )

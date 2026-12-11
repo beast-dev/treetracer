@@ -58,13 +58,7 @@ def _add_clade_freq_panel():
     scatter controls, side-by-side scatter + Tip Instability Table, and tanglegram.
     """
     return dmc.Paper([
-        dmc.Group([
-            dmc.Title("Clade Frequency & Tip Instability Comparison", order=5),
-            dmc.Badge(
-                "select two consensus trees above and click Compare",
-                variant="light", size="sm",
-            ),
-        ], gap="sm", align="center"),
+        dmc.Title("Clade Frequency & Tip Instability Comparison", order=5),
 
         dmc.Space(h=10),
 
@@ -77,7 +71,7 @@ def _add_clade_freq_panel():
                             id="clade-freq-color-by-tooltip",
                             label=(
                                 "Clade instability requires strictly binary "
-                                "rooted snapshots (RootedFactsSnapshot)"
+                                "rooted trees."
                             ),
                             disabled=True,
                             withArrow=True,
@@ -200,7 +194,7 @@ def _add_clade_freq_panel():
                                 [
                                     dmc.TextInput(
                                         id="tip-instability-search",
-                                        placeholder="Search taxon...",
+                                        placeholder="Search taxon…",
                                         size="xs", style={"flex": "1"},
                                     ),
                                     dmc.Select(

@@ -48,12 +48,12 @@ def _add_about_modal():
                         gap=2,
                     ),
                     dmc.Text(
-                        "TreeTracer is a diagnostic tool used to visualize convergence of tree topologies"
+                        "TreeTracer is a diagnostic tool used to visualize convergence of tree topologies."
                     ),
                     dmc.Title("Citation", order=4),
                     dmc.Text("To cite TreeTracer, please use the following citation:"),
                     dmc.Blockquote(
-                        children=[dmc.Text("TBD", fs="italic")]
+                        children=[dmc.Text("Manuscript in preparation.", fs="italic")]
                     ),
                 ],
             )
@@ -114,7 +114,7 @@ def _add_export_drawer():
                             ),
                             html.Div(id="rf-matrix-info"),
                             dmc.Button(
-                                "Export Selected",
+                                "Export RF Matrix",
                                 id="export-rf-button",
                                 variant="outline",
                                 color="blue",

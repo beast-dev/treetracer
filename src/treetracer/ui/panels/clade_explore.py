@@ -48,8 +48,8 @@ def _add_clade_explore_panel():
                         size="md", fw=500, c="dimmed",
                     ),
                     dmc.Text(
-                        "Compute at least two consensus trees in the Between- or "
-                        "Within-analysis tabs for the comparison.",
+                        "Compute at least two consensus trees in the Between-run or "
+                        "Within-run Analysis tabs for the comparison.",
                         size="sm", c="dimmed",
                     ),
                 ], gap="xs", align="center"),

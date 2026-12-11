@@ -1134,9 +1134,8 @@ _TIP_UNAVAILABLE_STATE = html.Div([
     icon("tabler:info-circle", size=24, style={"opacity": 0.6}),
     dmc.Text("Tip Instability Unavailable", fw=600, size="sm"),
     dmc.Text(
-        "Immediate sister-clade Jaccard instability requires strictly binary rooted trees "
-        "with persisted RootedFactsSnapshot splits. Unrooted bipartition scatter and "
-        "tanglegram views remain active.",
+        "Immediate sister-clade Jaccard instability requires strictly binary rooted trees. "
+        "Unrooted bipartition scatter and tanglegram views remain active.",
         size="xs", c="dimmed",
     ),
 ], className="tt-tip-instability-empty")

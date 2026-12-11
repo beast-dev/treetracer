@@ -213,7 +213,7 @@ def _add_treespace_panel():
             dcc.Graph(
                 id="graph",
                 figure=placeholder_fig(
-                    "No MDS result selected. Compute an MDS in the Compute tab."
+                    "No MDS result selected. Compute an MDS in the Compute Distances tab."
                 ),
                 style={"height": "calc(100vh - 320px)"},
                 # Hide Plotly's modebar — its toolbar overlaps the legend

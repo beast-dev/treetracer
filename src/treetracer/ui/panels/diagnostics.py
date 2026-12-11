@@ -46,7 +46,7 @@ def _add_diagnostics_panel():
                         size="md", fw=500, c="dimmed",
                     ),
                     dmc.Text(
-                        "Compute an RF matrix in the Compute tab, then "
+                        "Compute an RF matrix in the Compute Distances tab, then "
                         "pick one above to enable the diagnostics.",
                         size="sm", c="dimmed",
                     ),
@@ -68,12 +68,12 @@ def _add_diagnostics_panel():
                     dmc.Badge("from tree metadata", variant="light", size="sm"),
                     dmc.NumberInput(
                         id="lnl-burnin-input",
-                        label="Burnin",
+                        label="Burn-in (trees)",
                         value=0,
                         min=0,
                         step=100,
                         size="xs",
-                        w=120,
+                        w=140,
                     ),
                     dmc.Button("Export", id="export-lnl-trace-button", variant="light",
                                size="xs", disabled=True,
@@ -118,12 +118,12 @@ def _add_diagnostics_panel():
                     ),
                     dmc.NumberInput(
                         id="rf-burnin-input",
-                        label="Burnin",
+                        label="Burn-in (trees)",
                         value=0,
                         min=0,
                         step=100,
                         size="xs",
-                        w=120,
+                        w=140,
                     ),
                     dmc.Button(
                         "Compute RF Trace",

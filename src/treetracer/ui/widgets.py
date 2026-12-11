@@ -160,7 +160,7 @@ def computing_banner(title: str, message: str, which: str,
                     color="blue",
                 ),
                 dmc.Text(
-                    "starting…",
+                    "Starting…",
                     size="xs",
                     c="dimmed",
                     id={"type": "compute-progress-label", "which": which},

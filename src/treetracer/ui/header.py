@@ -17,7 +17,7 @@ def add_header():
                         variant="subtle",
                         size="lg",
                     ),
-                    label="Toggle Sidebar",
+                    label="Toggle sidebar",
                 ),
                 dmc.Image(src=logo_path, w=34, fit="contain"),
                 dmc.Title("TreeTracer", order=3, c="blue"),
@@ -38,7 +38,7 @@ def add_header():
                         variant="subtle",
                         size="lg",
                     ),
-                    label="Toggle Log",
+                    label="Toggle log",
                 ),
                 dmc.Tooltip(
                     dmc.ActionIcon(
